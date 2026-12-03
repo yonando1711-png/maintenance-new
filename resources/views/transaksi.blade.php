@@ -599,6 +599,16 @@
     </style>
 
     <script>
+        function escapeHtml(text) {
+            if (text === null || text === undefined) return '';
+            return String(text)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#039;');
+        }
+
         function transaksiPage() {
             return {
                 nomorPolisiFilter: '{{ $nomor_polisi ?? "" }}',
@@ -641,7 +651,19 @@
                             }
                         },
                         "columns": [{
-                                "data": "nomor_job"
+                                "data": "nomor_job",
+                                "render": function(data, type, row) {
+                                    if (type !== 'display') {
+                                        return (data || '') + (row.customer_name && row.customer_name !== '-' ? ' ' + row.customer_name : '');
+                                    }
+                                    if (!data && !row.customer_name) return '';
+                                    var html = '<div class="font-medium text-slate-800 dark:text-slate-100">' + escapeHtml(data || '') + '</div>';
+                                    if (!row.is_detail) {
+                                        var custText = (row.customer_name && row.customer_name !== '-') ? row.customer_name : '-';
+                                        html += '<div class="mt-1 text-xs font-semibold ' + (custText !== '-' ? 'text-indigo-600 dark:text-indigo-400' : 'text-slate-400 dark:text-slate-500') + '"><span class="text-slate-400 dark:text-slate-500 font-normal">Customer:</span> ' + escapeHtml(custText) + '</div>';
+                                    }
+                                    return html;
+                                }
                             },
                     {
                         "data": "nomor_polisi"
@@ -685,7 +707,14 @@
                         "data": "harga_pajak"
                     },
                     {
-                        "data": "keterangan"
+                        "data": "keterangan",
+                        "render": function(data, type, row) {
+                            if (type !== 'display') {
+                                return data || '';
+                            }
+                            if (!data) return '';
+                            return escapeHtml(data).replace(/\r?\n/g, '<br>');
+                        }
                     }
                 ],
                 "pageLength": 50,
@@ -809,233 +838,235 @@
         function exportAllToXLSXWithTanggalUpdate() { triggerExport('xlsx', true); }
         function exportAllToCSV() { triggerExport('csv', false); }
 
-            function exportAllToPDF() {
-                let alpineData = Alpine.$data(document.querySelector('[x-data="transaksiPage()"]'));
-                $.ajax({
-                    url: "{{ route('maintenance.vehicle.transactions.export') }}",
-                    data: {
-                        nama_customer: alpineData.namaCustomerFilter,
-                        nomor_polisi: alpineData.nomorPolisiFilter,
-                        start_date_transaksi: alpineData.startDate,
-                        end_date_transaksi: alpineData.endDate
-                    },
-                    success: function(response) {
-                        var customerDetail = (response.nomor_polisi || response.customer)
-                            ? [(response.nomor_polisi || ''), (response.customer || '')].filter(Boolean).join(' - ')
-                            : 'All Vehicles';
+        function formatPdfText(text) {
+            if (text === null || text === undefined) return '';
+            var cleaned = String(text)
+                .replace(/&nbsp;/gi, ' ')
+                .replace(/&amp;/gi, '&')
+                .replace(/&lt;/gi, '<')
+                .replace(/&gt;/gi, '>')
+                .replace(/,([A-Za-z])/g, ', $1')
+                .replace(/[ \t]+/g, ' ')
+                .trim();
+            return cleaned;
+        }
 
-                        var headerContent = [];
-                        if (response.mobilDetail) {
-                            headerContent.push({
-                                text: response.mobilDetail.nomor_polisi || 'Maintenance History',
-                                style: 'header',
-                                margin: [0, 0, 0, 10]
-                            });
-
-                            headerContent.push({
-                                table: {
-                                    widths: ['*', '*', '*'],
-                                    body: [
-                                        [
-                                            { text: [{ text: 'Nomor Polisi: ', bold: true }, response.mobilDetail.nomor_polisi || '-'], border: [0, 0, 0, 0] },
-                                            { text: [{ text: 'Nomor Chassis: ', bold: true }, response.mobilDetail.nomor_chassis || '-'], border: [0, 0, 0, 0] },
-                                            { text: [{ text: 'Model: ', bold: true }, response.mobilDetail.model || '-'], border: [0, 0, 0, 0] }
-                                        ],
-                                        [
-                                            { text: [{ text: 'Tahun Pembuatan: ', bold: true }, response.mobilDetail.tahun_pembuatan || '-'], border: [0, 0, 0, 0] },
-                                            { text: [{ text: 'Warna: ', bold: true }, response.mobilDetail.warna || '-'], border: [0, 0, 0, 0] },
-                                            { text: [{ text: 'Nomor Mesin: ', bold: true }, response.mobilDetail.nomor_mesin || '-'], border: [0, 0, 0, 0] }
-                                        ],
-                                        [
-                                            { text: [{ text: 'Tanggal Pembelian: ', bold: true }, response.mobilDetail.tanggal_pembelian || '-'], border: [0, 0, 0, 0] },
-                                            { text: [{ text: 'Kode Supplier: ', bold: true }, response.mobilDetail.kode_sup || '-'], border: [0, 0, 0, 0] },
-                                            { text: '', border: [0, 0, 0, 0] }
-                                        ]
-                                    ]
-                                },
-                                margin: [0, 0, 0, 15],
-                                fontSize: 9
-                            });
-                        } else {
-                            headerContent.push({
-                                text: 'Data Report Transaksi',
-                                style: 'header',
-                                margin: [0, 0, 0, 4]
-                            });
-                            headerContent.push({
-                                text: customerDetail,
-                                margin: [0, 0, 0, 10]
-                            });
+        function buildNomorJobPdfCell(row) {
+            if (!row.is_detail && row.nomor_job) {
+                var custName = row.customer_name || '-';
+                return {
+                    stack: [
+                        { text: row.nomor_job },
+                        {
+                            text: 'Customer: ' + custName,
+                            fontSize: 6.5,
+                            bold: true,
+                            color: (custName && custName !== '-') ? '#4338CA' : '#94A3B8',
+                            margin: [0, 2, 0, 0]
                         }
+                    ],
+                    fillColor: null
+                };
+            }
+            return {
+                text: row.nomor_job || '',
+                fillColor: null
+            };
+        }
 
-                        var docDefinition = {
-                            pageOrientation: 'landscape',
-                            pageSize: 'A4',
-                            pageMargins: [20, 20, 20, 20],
-                            content: headerContent.concat([{
-                                    table: {
-                                        headerRows: 1,
-                                        widths: [80, 45, 40, 45, 35, 45, 70, 80, 20, 50, 80, 45, '*'],
-                                        body: [
-                                            [
-                                                {text: 'Nomor Job', style: 'tableHeader'},
-                                                {text: 'No Polisi', style: 'tableHeader'},
-                                                {text: 'Tipe', style: 'tableHeader'},
-                                                {text: 'Tgl Job', style: 'tableHeader'},
-                                                {text: 'Pos KM', style: 'tableHeader'},
-                                                {text: 'Service', style: 'tableHeader'},
-                                                {text: 'Product', style: 'tableHeader'},
-                                                {text: 'Deskripsi', style: 'tableHeader'},
-                                                {text: 'Qty', style: 'tableHeader'},
-                                                {text: 'Harga', style: 'tableHeader'},
-                                                {text: 'Total', style: 'tableHeader'},
-                                                {text: 'Tax', style: 'tableHeader'},
-                                                {text: 'Ket', style: 'tableHeader'}
-                                            ]
-                                        ].concat(response.data.map(function(row) {
-                                            // Format values to match view display
-                                            var hargaFormatted = row.harga === '-' ?
-                                                '-' : (typeof row.harga ===
-                                                    'number' ? row.harga
-                                                    .toLocaleString('id-ID') : row
-                                                    .harga);
-                                            var hargaTotalFormatted = row
-                                                .harga_total === '' ? '' : (
-                                                    typeof row.harga_total ===
-                                                    'number' ? row.harga_total
-                                                    .toLocaleString('id-ID') : row
-                                                    .harga_total);
-                                            if (row.workshop_harent) {
-                                                hargaTotalFormatted += ' - ' + row
-                                                    .workshop_harent;
-                                            }
-                                            var hargaPajakFormatted = row
-                                                .harga_pajak === '' ? '' : (
-                                                    typeof row.harga_pajak ===
-                                                    'number' ? row.harga_pajak
-                                                    .toLocaleString('id-ID') : row
-                                                    .harga_pajak);
+        function buildPdfHeaderContent(response) {
+            var customerDetail = (response.nomor_polisi || response.customer)
+                ? [(response.nomor_polisi || ''), (response.customer || '')].filter(Boolean).join(' - ')
+                : 'All Vehicles';
 
-                                            return [{
-                                                    text: row.nomor_job || '',
-                                                    fillColor: null
-                                                },
-                                                {
-                                                    text: row.nomor_polisi || '',
-                                                    fillColor: null
-                                                },
-                                                {
-                                                    text: row.tipe || '',
-                                                    fillColor: null
-                                                },
-                                                {
-                                                    text: row.tanggal_job || '',
-                                                    fillColor: null
-                                                },
-                                                {
-                                                    text: row.posisi_km !== null && row.posisi_km !== undefined ? String(row.posisi_km) : '',
-                                                    fillColor: null
-                                                },
-                                                {
-                                                    text: row.maintenance_service || '',
-                                                    fillColor: null
-                                                },
-                                                {
-                                                    text: row.product || '',
-                                                    fillColor: null
-                                                },
-                                                {
-                                                    text: row.deskripsi || '',
-                                                    fillColor: null
-                                                },
-                                                {
-                                                    text: row.jumlah !== null && row.jumlah !== undefined ? String(row.jumlah) : '',
-                                                    fillColor: null
-                                                },
-                                                {
-                                                    text: hargaFormatted,
-                                                    fillColor: null
-                                                },
-                                                {
-                                                    text: hargaTotalFormatted,
-                                                    fillColor: null
-                                                },
-                                                {
-                                                    text: hargaPajakFormatted,
-                                                    fillColor: null
-                                                },
-                                                {
-                                                    text: row.keterangan || '',
-                                                    fillColor: null
-                                                }
-                                            ];
-                                        })).concat([
-                                            [
-                                                {text: 'GRAND TOTAL', bold: true, colSpan: 9, alignment: 'right'}, {}, {}, {}, {}, {}, {}, {}, {},
-                                                {text: ''},
-                                                {text: response.hargaTotal ? response.hargaTotal.toLocaleString('id-ID') : '', bold: true},
-                                                {text: response.hargaPajak ? response.hargaPajak.toLocaleString('id-ID') : '', bold: true},
-                                                {text: response.grandTotal ? 'Grand Total: ' + response.grandTotal.toLocaleString('id-ID') : '', bold: true}
-                                            ]
-                                        ])
-                                    },
-                                    layout: {
-                                        hLineWidth: function(i) { return i === 0 || i === 1 ? 1 : 0.5; },
-                                        vLineWidth: function() { return 0; },
-                                        hLineColor: function(i) { return i === 0 || i === 1 ? '#4F46E5' : '#e2e8f0'; },
-                                        fillColor: function(rowIndex) {
-                                            if (rowIndex === 0) return '#4F46E5'; // indigo header
-                                            // Footer row
-                                            var totalRows = response.data.length + 1;
-                                            if (rowIndex === totalRows) return '#EEF2FF';
-                                            return rowIndex % 2 === 0 ? '#F8FAFC' : null;
-                                        }
-                                    }
-                                }
-                            ]),
-                            styles: {
-                                header: {
-                                    fontSize: 15,
-                                    bold: true,
-                                    color: '#1E293B',
-                                    margin: [0, 0, 0, 4]
-                                },
-                                tableHeader: {
-                                    bold: true,
-                                    fontSize: 8,
-                                    color: 'white',
-                                    fillColor: '#4F46E5',
-                                    alignment: 'left'
-                                },
-                                tableFooter: {
-                                    bold: true,
-                                    fontSize: 8,
-                                    color: '#4F46E5',
-                                    fillColor: '#EEF2FF'
-                                }
-                            },
-                            defaultStyle: {
-                                fontSize: 7.5,
-                                color: '#334155'
-                            }
-                        };
-                        var pdfFileName = 'history_maintenance_';
-                        if (response.nomor_polisi) {
-                            pdfFileName += response.nomor_polisi;
-                        } else if (response.customer) {
-                            pdfFileName += response.customer;
-                        } else {
-                            pdfFileName += 'all_vehicles';
-                        }
-                        pdfMake.createPdf(docDefinition).download(pdfFileName + '.pdf');
-                    },
-                    error: function() {
-                        Toast.fire({
-                            icon: 'error',
-                            title: 'Error exporting data. Please try again.'
-                        });
-                    }
+            var headerContent = [];
+            if (response.mobilDetail) {
+                headerContent.push({
+                    text: response.mobilDetail.nomor_polisi || 'Maintenance History',
+                    style: 'header',
+                    margin: [0, 0, 0, 10]
                 });
+
+                headerContent.push({
+                    table: {
+                        widths: ['*', '*', '*'],
+                        body: [
+                            [
+                                { text: [{ text: 'Nomor Polisi: ', bold: true }, response.mobilDetail.nomor_polisi || '-'], border: [0, 0, 0, 0] },
+                                { text: [{ text: 'Nomor Chassis: ', bold: true }, response.mobilDetail.nomor_chassis || '-'], border: [0, 0, 0, 0] },
+                                { text: [{ text: 'Model: ', bold: true }, response.mobilDetail.model || '-'], border: [0, 0, 0, 0] }
+                            ],
+                            [
+                                { text: [{ text: 'Tahun Pembuatan: ', bold: true }, response.mobilDetail.tahun_pembuatan || '-'], border: [0, 0, 0, 0] },
+                                { text: [{ text: 'Warna: ', bold: true }, response.mobilDetail.warna || '-'], border: [0, 0, 0, 0] },
+                                { text: [{ text: 'Nomor Mesin: ', bold: true }, response.mobilDetail.nomor_mesin || '-'], border: [0, 0, 0, 0] }
+                            ],
+                            [
+                                { text: [{ text: 'Tanggal Pembelian: ', bold: true }, response.mobilDetail.tanggal_pembelian || '-'], border: [0, 0, 0, 0] },
+                                { text: [{ text: 'Kode Supplier: ', bold: true }, response.mobilDetail.kode_sup || '-'], border: [0, 0, 0, 0] },
+                                { text: '', border: [0, 0, 0, 0] }
+                            ]
+                        ]
+                    },
+                    margin: [0, 0, 0, 15],
+                    fontSize: 9
+                });
+            } else {
+                headerContent.push({
+                    text: 'Data Report Transaksi',
+                    style: 'header',
+                    margin: [0, 0, 0, 4]
+                });
+                headerContent.push({
+                    text: customerDetail,
+                    margin: [0, 0, 0, 10]
+                });
+            }
+            return headerContent;
+        }
+
+        function buildPdfTableLayout(totalRows) {
+            return {
+                hLineWidth: function(i) { return i === 0 || i === 1 ? 1 : 0.5; },
+                vLineWidth: function() { return 0; },
+                hLineColor: function(i) { return i === 0 || i === 1 ? '#4F46E5' : '#e2e8f0'; },
+                paddingLeft: function() { return 2.5; },
+                paddingRight: function() { return 2.5; },
+                paddingTop: function() { return 3; },
+                paddingBottom: function() { return 3; },
+                fillColor: function(rowIndex) {
+                    if (rowIndex === 0) return '#4F46E5';
+                    if (rowIndex === totalRows) return '#EEF2FF';
+                    return rowIndex % 2 === 0 ? '#F8FAFC' : null;
+                }
+            };
+        }
+
+        function buildPdfFilename(response) {
+            var pdfFileName = 'history_maintenance_';
+            if (response.nomor_polisi) {
+                pdfFileName += response.nomor_polisi;
+            } else if (response.customer) {
+                pdfFileName += response.customer;
+            } else {
+                pdfFileName += 'all_vehicles';
+            }
+            return pdfFileName + '.pdf';
+        }
+
+        function buildPdfStyles() {
+            return {
+                header: {
+                    fontSize: 15,
+                    bold: true,
+                    color: '#1E293B',
+                    margin: [0, 0, 0, 4]
+                },
+                tableHeader: {
+                    bold: true,
+                    fontSize: 7.5,
+                    color: 'white',
+                    fillColor: '#4F46E5',
+                    alignment: 'left'
+                },
+                tableFooter: {
+                    bold: true,
+                    fontSize: 7.5,
+                    color: '#4F46E5',
+                    fillColor: '#EEF2FF'
+                }
+            };
+        }
+
+        function exportAllToPDF() {
+            let alpineData = Alpine.$data(document.querySelector('[x-data="transaksiPage()"]'));
+            $.ajax({
+                url: "{{ route('maintenance.vehicle.transactions.export') }}",
+                data: {
+                    nama_customer: alpineData.namaCustomerFilter,
+                    nomor_polisi: alpineData.nomorPolisiFilter,
+                    start_date_transaksi: alpineData.startDate,
+                    end_date_transaksi: alpineData.endDate
+                },
+                success: function(response) {
+                    var headerContent = buildPdfHeaderContent(response);
+                    var docDefinition = {
+                        pageOrientation: 'landscape',
+                        pageSize: 'A4',
+                        pageMargins: [16, 18, 16, 18],
+                        content: headerContent.concat([{
+                            table: {
+                                headerRows: 1,
+                                widths: [95, 44, 32, 42, 30, 42, 54, 86, 18, 42, 52, 40, '*'],
+                                body: [
+                                    [
+                                        {text: 'Nomor Job', style: 'tableHeader'},
+                                        {text: 'No Polisi', style: 'tableHeader'},
+                                        {text: 'Tipe', style: 'tableHeader'},
+                                        {text: 'Tgl Job', style: 'tableHeader'},
+                                        {text: 'Pos KM', style: 'tableHeader'},
+                                        {text: 'Service', style: 'tableHeader'},
+                                        {text: 'Product', style: 'tableHeader'},
+                                        {text: 'Deskripsi', style: 'tableHeader'},
+                                        {text: 'Qty', style: 'tableHeader'},
+                                        {text: 'Harga', style: 'tableHeader'},
+                                        {text: 'Total', style: 'tableHeader'},
+                                        {text: 'Tax', style: 'tableHeader'},
+                                        {text: 'Ket', style: 'tableHeader'}
+                                    ]
+                                ].concat(response.data.map(function(row) {
+                                    var hargaFormatted = row.harga === '-' ?
+                                        '-' : (typeof row.harga === 'number' ? row.harga.toLocaleString('id-ID') : row.harga);
+                                    var hargaTotalFormatted = row.harga_total === '' ? '' :
+                                        (typeof row.harga_total === 'number' ? row.harga_total.toLocaleString('id-ID') : row.harga_total);
+                                    if (row.workshop_harent) {
+                                        hargaTotalFormatted += ' - ' + row.workshop_harent;
+                                    }
+                                    var hargaPajakFormatted = row.harga_pajak === '' ? '' :
+                                        (typeof row.harga_pajak === 'number' ? row.harga_pajak.toLocaleString('id-ID') : row.harga_pajak);
+
+                                    return [
+                                        buildNomorJobPdfCell(row),
+                                        { text: row.nomor_polisi || '', fillColor: null },
+                                        { text: row.tipe || '', fillColor: null },
+                                        { text: row.tanggal_job || '', fillColor: null },
+                                        { text: row.posisi_km !== null && row.posisi_km !== undefined ? String(row.posisi_km) : '', fillColor: null },
+                                        { text: row.maintenance_service || '', fillColor: null },
+                                        { text: formatPdfText(row.product), fillColor: null },
+                                        { text: formatPdfText(row.deskripsi), fillColor: null },
+                                        { text: row.jumlah !== null && row.jumlah !== undefined ? String(row.jumlah) : '', fillColor: null },
+                                        { text: hargaFormatted, fillColor: null },
+                                        { text: hargaTotalFormatted, fillColor: null },
+                                        { text: hargaPajakFormatted, fillColor: null },
+                                        { text: formatPdfText(row.keterangan), fillColor: null }
+                                    ];
+                                })).concat([
+                                    [
+                                        {text: 'GRAND TOTAL', bold: true, colSpan: 9, alignment: 'right'}, {}, {}, {}, {}, {}, {}, {}, {},
+                                        {text: ''},
+                                        {text: response.hargaTotal ? response.hargaTotal.toLocaleString('id-ID') : '', bold: true},
+                                        {text: response.hargaPajak ? response.hargaPajak.toLocaleString('id-ID') : '', bold: true},
+                                        {text: response.grandTotal ? 'Grand Total: ' + response.grandTotal.toLocaleString('id-ID') : '', bold: true}
+                                    ]
+                                ])
+                            },
+                            layout: buildPdfTableLayout(response.data.length + 1)
+                        }]),
+                        styles: buildPdfStyles(),
+                        defaultStyle: {
+                            fontSize: 7,
+                            color: '#334155'
+                        }
+                    };
+                    pdfMake.createPdf(docDefinition).download(buildPdfFilename(response));
+                },
+                error: function() {
+                    Toast.fire({
+                        icon: 'error',
+                        title: 'Error exporting data. Please try again.'
+                    });
+                }
+            });
         }
 
         function exportAllToPDFTanpaHarga() {
@@ -1049,172 +1080,57 @@
                     end_date_transaksi: alpineData.endDate
                 },
                 success: function(response) {
-                    var customerDetail = (response.nomor_polisi || response.customer)
-                        ? [(response.nomor_polisi || ''), (response.customer || '')].filter(Boolean).join(' - ')
-                        : 'All Vehicles';
-
-                    var headerContent = [];
-                    if (response.mobilDetail) {
-                        headerContent.push({
-                            text: response.mobilDetail.nomor_polisi || 'Maintenance History',
-                            style: 'header',
-                            margin: [0, 0, 0, 10]
-                        });
-
-                        headerContent.push({
-                            table: {
-                                widths: ['*', '*', '*'],
-                                body: [
-                                    [
-                                        { text: [{ text: 'Nomor Polisi: ', bold: true }, response.mobilDetail.nomor_polisi || '-'], border: [0, 0, 0, 0] },
-                                        { text: [{ text: 'Nomor Chassis: ', bold: true }, response.mobilDetail.nomor_chassis || '-'], border: [0, 0, 0, 0] },
-                                        { text: [{ text: 'Model: ', bold: true }, response.mobilDetail.model || '-'], border: [0, 0, 0, 0] }
-                                    ],
-                                    [
-                                        { text: [{ text: 'Tahun Pembuatan: ', bold: true }, response.mobilDetail.tahun_pembuatan || '-'], border: [0, 0, 0, 0] },
-                                        { text: [{ text: 'Warna: ', bold: true }, response.mobilDetail.warna || '-'], border: [0, 0, 0, 0] },
-                                        { text: [{ text: 'Nomor Mesin: ', bold: true }, response.mobilDetail.nomor_mesin || '-'], border: [0, 0, 0, 0] }
-                                    ],
-                                    [
-                                        { text: [{ text: 'Tanggal Pembelian: ', bold: true }, response.mobilDetail.tanggal_pembelian || '-'], border: [0, 0, 0, 0] },
-                                        { text: [{ text: 'Kode Supplier: ', bold: true }, response.mobilDetail.kode_sup || '-'], border: [0, 0, 0, 0] },
-                                        { text: '', border: [0, 0, 0, 0] }
-                                    ]
-                                ]
-                            },
-                            margin: [0, 0, 0, 15],
-                            fontSize: 9
-                        });
-                    } else {
-                        headerContent.push({
-                            text: 'Data Report Transaksi',
-                            style: 'header',
-                            margin: [0, 0, 0, 4]
-                        });
-                        headerContent.push({
-                            text: customerDetail,
-                            margin: [0, 0, 0, 10]
-                        });
-                    }
-
+                    var headerContent = buildPdfHeaderContent(response);
                     var docDefinition = {
                         pageOrientation: 'landscape',
                         pageSize: 'A4',
-                        pageMargins: [20, 20, 20, 20],
+                        pageMargins: [16, 18, 16, 18],
                         content: headerContent.concat([{
-                                table: {
-                                    headerRows: 1,
-                                    widths: [105, 55, 45, 50, 45, 60, 90, 140, 30, '*'],
-                                    body: [
-                                        [
-                                            {text: 'Nomor Job', style: 'tableHeader'},
-                                            {text: 'No Polisi', style: 'tableHeader'},
-                                            {text: 'Tipe', style: 'tableHeader'},
-                                            {text: 'Tgl Job', style: 'tableHeader'},
-                                            {text: 'Pos KM', style: 'tableHeader'},
-                                            {text: 'Service', style: 'tableHeader'},
-                                            {text: 'Product', style: 'tableHeader'},
-                                            {text: 'Deskripsi', style: 'tableHeader'},
-                                            {text: 'Qty', style: 'tableHeader'},
-                                            {text: 'Ket', style: 'tableHeader'}
-                                        ]
-                                    ].concat(response.data.map(function(row) {
-                                        return [{
-                                                text: row.nomor_job || '',
-                                                fillColor: null
-                                            },
-                                            {
-                                                text: row.nomor_polisi || '',
-                                                fillColor: null
-                                            },
-                                            {
-                                                text: row.tipe || '',
-                                                fillColor: null
-                                            },
-                                            {
-                                                text: row.tanggal_job || '',
-                                                fillColor: null
-                                            },
-                                            {
-                                                text: row.posisi_km !== null && row.posisi_km !== undefined ? String(row.posisi_km) : '',
-                                                fillColor: null
-                                            },
-                                            {
-                                                text: row.maintenance_service || '',
-                                                fillColor: null
-                                            },
-                                            {
-                                                text: row.product || '',
-                                                fillColor: null
-                                            },
-                                            {
-                                                text: row.deskripsi || '',
-                                                fillColor: null
-                                            },
-                                            {
-                                                text: row.jumlah !== null && row.jumlah !== undefined ? String(row.jumlah) : '',
-                                                fillColor: null
-                                            },
-                                            {
-                                                text: row.keterangan || '',
-                                                fillColor: null
-                                            }
-                                        ];
-                                    })).concat([
-                                        [
-                                            {text: 'TOTAL RECORDS: ' + response.data.length, bold: true, colSpan: 10, alignment: 'right', style: 'tableFooter'},
-                                            {}, {}, {}, {}, {}, {}, {}, {}, {}
-                                        ]
-                                    ])
-                                },
-                                layout: {
-                                    hLineWidth: function(i) { return i === 0 || i === 1 ? 1 : 0.5; },
-                                    vLineWidth: function() { return 0; },
-                                    hLineColor: function(i) { return i === 0 || i === 1 ? '#4F46E5' : '#e2e8f0'; },
-                                    fillColor: function(rowIndex) {
-                                        if (rowIndex === 0) return '#4F46E5'; // indigo header
-                                        var totalRows = response.data.length + 1;
-                                        if (rowIndex === totalRows) return '#EEF2FF';
-                                        return rowIndex % 2 === 0 ? '#F8FAFC' : null;
-                                    }
-                                }
-                            }
-                        ]),
-                        styles: {
-                            header: {
-                                fontSize: 15,
-                                bold: true,
-                                color: '#1E293B',
-                                margin: [0, 0, 0, 4]
+                            table: {
+                                headerRows: 1,
+                                widths: [110, 46, 36, 44, 34, 50, 75, 130, 22, '*'],
+                                body: [
+                                    [
+                                        {text: 'Nomor Job', style: 'tableHeader'},
+                                        {text: 'No Polisi', style: 'tableHeader'},
+                                        {text: 'Tipe', style: 'tableHeader'},
+                                        {text: 'Tgl Job', style: 'tableHeader'},
+                                        {text: 'Pos KM', style: 'tableHeader'},
+                                        {text: 'Service', style: 'tableHeader'},
+                                        {text: 'Product', style: 'tableHeader'},
+                                        {text: 'Deskripsi', style: 'tableHeader'},
+                                        {text: 'Qty', style: 'tableHeader'},
+                                        {text: 'Ket', style: 'tableHeader'}
+                                    ]
+                                ].concat(response.data.map(function(row) {
+                                    return [
+                                        buildNomorJobPdfCell(row),
+                                        { text: row.nomor_polisi || '', fillColor: null },
+                                        { text: row.tipe || '', fillColor: null },
+                                        { text: row.tanggal_job || '', fillColor: null },
+                                        { text: row.posisi_km !== null && row.posisi_km !== undefined ? String(row.posisi_km) : '', fillColor: null },
+                                        { text: row.maintenance_service || '', fillColor: null },
+                                        { text: formatPdfText(row.product), fillColor: null },
+                                        { text: formatPdfText(row.deskripsi), fillColor: null },
+                                        { text: row.jumlah !== null && row.jumlah !== undefined ? String(row.jumlah) : '', fillColor: null },
+                                        { text: formatPdfText(row.keterangan), fillColor: null }
+                                    ];
+                                })).concat([
+                                    [
+                                        {text: 'TOTAL RECORDS: ' + response.data.length, bold: true, colSpan: 10, alignment: 'right', style: 'tableFooter'},
+                                        {}, {}, {}, {}, {}, {}, {}, {}, {}
+                                    ]
+                                ])
                             },
-                            tableHeader: {
-                                bold: true,
-                                fontSize: 8,
-                                color: 'white',
-                                fillColor: '#4F46E5',
-                                alignment: 'left'
-                            },
-                            tableFooter: {
-                                bold: true,
-                                fontSize: 8,
-                                color: '#4F46E5',
-                                fillColor: '#EEF2FF'
-                            }
-                        },
+                            layout: buildPdfTableLayout(response.data.length + 1)
+                        }]),
+                        styles: buildPdfStyles(),
                         defaultStyle: {
-                            fontSize: 7.5,
+                            fontSize: 7,
                             color: '#334155'
                         }
                     };
-                    var pdfFileName = 'history_maintenance_';
-                    if (response.nomor_polisi) {
-                        pdfFileName += response.nomor_polisi;
-                    } else if (response.customer) {
-                        pdfFileName += response.customer;
-                    } else {
-                        pdfFileName += 'all_vehicles';
-                    }
-                    pdfMake.createPdf(docDefinition).download(pdfFileName + '.pdf');
+                    pdfMake.createPdf(docDefinition).download(buildPdfFilename(response));
                 },
                 error: function() {
                     Toast.fire({

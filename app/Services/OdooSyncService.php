@@ -374,7 +374,7 @@ class OdooSyncService
                     'nomor_chassis' => mb_substr($chassisNo, 0, 50, 'UTF-8'),
                     'posisi_km' => $ro['km_return'] ?: ($ro['km_pickup'] ?? 0),
                     'mtrs' => $ro['km_return'] ?: ($ro['km_pickup'] ?? 0),
-                    'keterangan' => mb_substr($this->sanitizeText(strip_tags($ro['compute_job_card_repair_notes'] ?? '')), 0, 255, 'UTF-8'),
+                    'keterangan' => $this->formatRepairNotes($ro['compute_job_card_repair_notes'] ?? ''),
                     'nomor_sv' => mb_substr($ro['service_type'] ?? '', 0, 50, 'UTF-8'),
                     'id_customer' => $customerId,
                     'sup_invoice' => 0,
@@ -1029,6 +1029,21 @@ class OdooSyncService
             'items' => $items,
             'details' => $details
         ]);
+    }
+
+    private function formatRepairNotes(?string $html): string
+    {
+        if (empty($html)) {
+            return '';
+        }
+        // Preserve line breaks at block boundaries before stripping HTML tags
+        $withBreaks = preg_replace('/<\s*(br|\/p|\/div|\/li|\/tr)\b[^>]*>/i', "\n", $html);
+        $stripped = strip_tags($withBreaks ?? $html);
+        $decoded = html_entity_decode($stripped, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        $decoded = str_replace("\xC2\xA0", ' ', $decoded);
+        $lines = array_map(fn($line) => trim((string) preg_replace('/[ \t]+/', ' ', $line)), explode("\n", $decoded));
+        $normalized = implode("\n", array_values(array_filter($lines, fn($l) => $l !== '')));
+        return $this->sanitizeText($normalized);
     }
 
     private function sanitizeText(string $text): string

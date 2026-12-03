@@ -25,6 +25,31 @@ class VehicleTransactionController extends Controller
         }
     }
 
+    private function formatCustomerLabel($transaction): string
+    {
+        if (!$transaction->customer) {
+            return '-';
+        }
+        $kode = trim((string) ($transaction->customer->kode_customer ?? ''));
+        $nama = trim((string) ($transaction->customer->nama_customer ?? ''));
+        if ($kode !== '' && $nama !== '') {
+            return $kode . ' - ' . $nama;
+        }
+        return $nama !== '' ? $nama : ($kode !== '' ? $kode : '-');
+    }
+
+    private function cleanKeterangan(?string $text): string
+    {
+        if ($text === null || $text === '') {
+            return '-';
+        }
+        $decoded = html_entity_decode($text, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        $decoded = str_replace("\xC2\xA0", ' ', $decoded);
+        $decoded = preg_replace('/[ \t]+/', ' ', $decoded);
+        $cleaned = trim((string) $decoded);
+        return $cleaned !== '' ? $cleaned : '-';
+    }
+
     public function index(Request $request)
     {
         $mobilDetail = null;
@@ -86,6 +111,8 @@ class VehicleTransactionController extends Controller
         foreach ($results as $transaction) {
             $details = $transaction->dtransaksi;
 
+            $customerLabel = $this->formatCustomerLabel($transaction);
+
             if ($details->count() > 0) {
                 // First row with first detail
                 $kodeSup = $transaction->kode_sup ?? '';
@@ -94,6 +121,7 @@ class VehicleTransactionController extends Controller
                 
                 $data[] = [
                     'nomor_job' => $transaction->nomor_job . ' - ' . ($transaction->supplier->kode_supplier ?? '-') . ' - ' . ($transaction->supplier->nama_supplier ?? '-'),
+                    'customer_name' => $customerLabel,
                     'tanggal_job' => $this->safeParseDate($transaction->tanggal_job),
                     'posisi_km' => $transaction->posisi_km,
                     'nomor_chassis' => $transaction->mobil->nomor_chassis ?? '-',
@@ -108,7 +136,7 @@ class VehicleTransactionController extends Controller
                     'harga' => number_format($details->first()->harga ?? 0, 0, ',', '.'),
                     'harga_total' => ($transaction->harga_total ?? 0) != 0 ? number_format($transaction->harga_total, 0, ',', '.') : '-',
                     'harga_pajak' => ($transaction->harga_pajak ?? 0) != 0 ? number_format($transaction->harga_pajak, 0, ',', '.') : '-',
-                    'keterangan' => $details->first()->keterangan ?? ($transaction->keterangan ?? '-'),
+                    'keterangan' => $this->cleanKeterangan($details->first()->keterangan ?? $transaction->keterangan),
                     'tanggal_close' => $this->safeParseDate($transaction->tanggal_close),
                     'is_detail' => false
                 ];
@@ -118,6 +146,7 @@ class VehicleTransactionController extends Controller
                     $isTaxLine = ($detail->note === 'tax');
                     $data[] = [
                         'nomor_job' => '',
+                        'customer_name' => '',
                         'tanggal_job' => '',
                         'posisi_km' => '',
                         'nomor_chassis' => '',
@@ -144,6 +173,7 @@ class VehicleTransactionController extends Controller
                 
                 $data[] = [
                     'nomor_job' => $transaction->nomor_job . ' - ' . ($transaction->supplier->kode_supplier ?? '-') . ' - ' . ($transaction->supplier->nama_supplier ?? '-'),
+                    'customer_name' => $customerLabel,
                     'tanggal_job' => $this->safeParseDate($transaction->tanggal_job),
                     'posisi_km' => $transaction->posisi_km,
                     'nomor_chassis' => $transaction->mobil->nomor_chassis ?? '-',
@@ -158,7 +188,7 @@ class VehicleTransactionController extends Controller
                     'harga' => '-',
                     'harga_total' => number_format($transaction->harga_total ?? 0, 0, ',', '.'),
                     'harga_pajak' => number_format($transaction->harga_pajak ?? 0, 0, ',', '.'),
-                    'keterangan' => $transaction->keterangan ?? '-',
+                    'keterangan' => $this->cleanKeterangan($transaction->keterangan),
                     'tanggal_close' => $this->safeParseDate($transaction->tanggal_close),
                     'is_detail' => false
                 ];
@@ -228,11 +258,13 @@ class VehicleTransactionController extends Controller
             // Determine maintenance/service
             $nomorSv = $transaction->nomor_sv ?? '';
             $maintenanceService = (trim($nomorSv) === 'M') ? 'Maintenance' : $nomorSv;
+            $customerLabel = $this->formatCustomerLabel($transaction);
 
             if ($details->count() > 0) {
                 // First row with first detail
                 $exportData[] = [
                     'nomor_job' => $nomorJobFull,
+                    'customer_name' => $customerLabel,
                     'tanggal_job' => $this->safeParseDate($transaction->tanggal_job),
                     'posisi_km' => $transaction->posisi_km,
                     'nomor_chassis' => $transaction->mobil->nomor_chassis ?? '-',
@@ -247,7 +279,7 @@ class VehicleTransactionController extends Controller
                     'harga' => $details->first()->harga ?? 0,
                     'harga_total' => $transaction->harga_total ?? 0,
                     'harga_pajak' => $transaction->harga_pajak ?? 0,
-                    'keterangan' => $details->first()->keterangan ?? ($transaction->keterangan ?? '-'),
+                    'keterangan' => $this->cleanKeterangan($details->first()->keterangan ?? $transaction->keterangan),
                     'tanggal_close' => $this->safeParseDate($transaction->tanggal_close),
                     'is_detail' => false
                 ];
@@ -256,6 +288,7 @@ class VehicleTransactionController extends Controller
                 foreach ($details->skip(1) as $detail) {
                     $exportData[] = [
                         'nomor_job' => '',
+                        'customer_name' => '',
                         'tanggal_job' => '',
                         'posisi_km' => '',
                         'nomor_chassis' => '',
@@ -278,6 +311,7 @@ class VehicleTransactionController extends Controller
             } else {
                 $exportData[] = [
                     'nomor_job' => $nomorJobFull,
+                    'customer_name' => $customerLabel,
                     'tanggal_job' => $this->safeParseDate($transaction->tanggal_job),
                     'posisi_km' => $transaction->posisi_km,
                     'nomor_chassis' => $transaction->mobil->nomor_chassis ?? '-',
@@ -292,7 +326,7 @@ class VehicleTransactionController extends Controller
                     'harga' => '-',
                     'harga_total' => $transaction->harga_total ?? 0,
                     'harga_pajak' => $transaction->harga_pajak ?? 0,
-                    'keterangan' => $transaction->keterangan ?? '-',
+                    'keterangan' => $this->cleanKeterangan($transaction->keterangan),
                     'tanggal_close' => $this->safeParseDate($transaction->tanggal_close),
                     'is_detail' => false
                 ];
@@ -313,7 +347,7 @@ class VehicleTransactionController extends Controller
     private function buildTransactionQuery($nama_customer, $nomor_polisi, $start, $end)
     {
         $closedStates = ['done', '2binvoiced', 'close'];
-        $query = Htransaksi::with(['mobil', 'supplier', 'dtransaksi'])
+        $query = Htransaksi::with(['mobil', 'supplier', 'customer', 'dtransaksi'])
             ->where(function($q) use ($closedStates) {
                 $q->whereIn('state', $closedStates)
                   ->orWhereNull('state')
