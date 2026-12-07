@@ -65,6 +65,35 @@ class SearchController extends Controller
         }
         return response()->json($formatted);
     }
+
+    public function modelMobil(Request $request)
+    {
+        $search = $request->q;
+
+        $query = Mobil::select('model')
+            ->whereNotNull('model')
+            ->where('model', '!=', '');
+
+        if (!empty($search)) {
+            $query->where('model', 'like', '%' . $search . '%');
+        }
+
+        $results = $query->groupBy('model')
+            ->orderBy('model', 'asc')
+            ->limit(30)
+            ->get();
+
+        $formatted = [];
+        foreach ($results as $row) {
+            $formatted[] = [
+                'id' => $row->model,
+                'text' => $row->model
+            ];
+        }
+
+        return response()->json($formatted);
+    }
+
     public function supplier(Request $request)
     {
         $search = $request->q;

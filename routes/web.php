@@ -44,6 +44,7 @@ Route::middleware('auth')->group(function () {
         Route::get('/nomor-polisi-search', [\App\Http\Controllers\SearchController::class, 'nomorPolisi'])->name('nomor_polisi.search');
         Route::get('/nama-customer-search', [\App\Http\Controllers\SearchController::class, 'customer'])->name('nama_customer.search');
         Route::get('/supplier-search', [\App\Http\Controllers\SearchController::class, 'supplier'])->name('supplier.search');
+        Route::get('/model-mobil-search', [\App\Http\Controllers\SearchController::class, 'modelMobil'])->name('model_mobil.search');
         Route::get('/vehicle-transactions', [\App\Http\Controllers\VehicleTransactionController::class, 'index'])->name('vehicle.transactions');
         Route::get('/vehicle-transactions-data', [\App\Http\Controllers\VehicleTransactionController::class, 'data'])->name('vehicle.transactions.data');
         Route::get('/vehicle-transactions-export', [\App\Http\Controllers\VehicleTransactionController::class, 'export'])->name('vehicle.transactions.export');
@@ -55,6 +56,9 @@ Route::middleware('auth')->group(function () {
         Route::get('/batch-export', [\App\Http\Controllers\BatchExportController::class, 'index'])->name('batch.export');
         Route::get('/batch-export-preview', [\App\Http\Controllers\BatchExportController::class, 'preview'])->name('batch.export.preview');
         Route::get('/batch-export-download', [\App\Http\Controllers\BatchExportController::class, 'download'])->name('batch.export.download');
+        Route::get('/batch-export-product', [\App\Http\Controllers\BatchProductExportController::class, 'index'])->name('batch.export.product');
+        Route::get('/batch-export-product-preview', [\App\Http\Controllers\BatchProductExportController::class, 'preview'])->name('batch.export.product.preview');
+        Route::get('/batch-export-product-download', [\App\Http\Controllers\BatchProductExportController::class, 'download'])->name('batch.export.product.download');
     });
 
     // ──────────────────────────────────────────
