@@ -78,7 +78,7 @@ class OdooSyncService
                     'repair.order', 'search_read',
                     [$roDomain],
                     [
-                        'fields' => ['name', 'lot_id', 'lot_vehicle_ref', 'service_type', 'km_pickup', 'km_return', 'compute_job_card_repair_notes', 'product_model_type_combined', 'partner_id', 'vendor_id', 'order_line_ids', 'repair_service_ids', 'state', 'create_date', 'move_id', 'vendor_bill_ids', 'schedule_date', 'repair_end_datetime', 'is_internal_repair'],
+                        'fields' => ['name', 'lot_id', 'lot_vehicle_ref', 'service_type', 'km_pickup', 'km_return', 'compute_job_card_repair_notes', 'product_model_type_combined', 'partner_id', 'vendor_id', 'rental_id', 'order_line_ids', 'repair_service_ids', 'state', 'create_date', 'move_id', 'vendor_bill_ids', 'schedule_date', 'repair_end_datetime', 'is_internal_repair'],
                         'limit' => $limit,
                         'offset' => $offset,
                         'order' => 'create_date asc'
@@ -239,6 +239,8 @@ class OdooSyncService
                     }
                 }
             }
+            // Pre-compute Ori vs GS unit_status for repair orders
+            $unitStatusMap = !empty($ros) ? $this->resolveUnitStatusMap($ros) : [];
             // --- End Batch Pre-fetch ---
 
             DB::beginTransaction();
@@ -377,6 +379,7 @@ class OdooSyncService
                     'keterangan' => $this->formatRepairNotes($ro['compute_job_card_repair_notes'] ?? ''),
                     'nomor_sv' => mb_substr($ro['service_type'] ?? '', 0, 50, 'UTF-8'),
                     'id_customer' => $customerId,
+                    'unit_status' => $unitStatusMap[$jobNo] ?? null,
                     'sup_invoice' => 0,
                     'pajak' => '0',
                     'kode_sup' => $supplierId,
@@ -909,7 +912,327 @@ class OdooSyncService
     }
 
     /**
-     * Sync latest rental starts (stock.move.line with /OUT/ reference) to mobil table
+     * Resolve 'Ori' vs 'GS' per repair.order via Rental SO reserved_lot_ids.
+     *
+     * Rule 1: If repair.order.rental_id exists and its SO has reserved_lot_ids,
+     *         lot_id in reserved_lot_ids => 'Ori', otherwise => 'GS'.
+     * Rule 2 (fallback when rental_id is empty / has no reserved lots):
+     *         if lot_id is reserved on any non-cancelled SO of partner_id => 'Ori',
+     *         else if partner_id has rental SOs in Odoo => 'GS', else null.
+     */
+    private function resolveUnitStatusMap(array $ros): array
+    {
+        $rentalIds = [];
+        foreach ($ros as $ro) {
+            if (!empty($ro['rental_id']) && is_array($ro['rental_id'])) {
+                $rentalIds[] = $ro['rental_id'][0];
+            }
+        }
+
+        $soMap = !empty($rentalIds) ? $this->odooBatchRead('sale.order', $rentalIds, ['id', 'order_line', 'state']) : [];
+        $lineIds = [];
+        foreach ($soMap as $so) {
+            if (($so['state'] ?? '') === 'cancel') {
+                continue;
+            }
+            foreach ($so['order_line'] ?? [] as $lid) {
+                $lineIds[] = $lid;
+            }
+        }
+
+        $lineMap = !empty($lineIds) ? $this->odooBatchRead('sale.order.line', $lineIds, ['id', 'reserved_lot_ids']) : [];
+        $rentalReservedLots = [];
+        foreach ($soMap as $soId => $so) {
+            if (($so['state'] ?? '') === 'cancel') {
+                continue;
+            }
+            $reserved = [];
+            foreach ($so['order_line'] ?? [] as $lid) {
+                foreach ($lineMap[$lid]['reserved_lot_ids'] ?? [] as $rLotId) {
+                    $reserved[$rLotId] = true;
+                }
+            }
+            if (!empty($reserved)) {
+                $rentalReservedLots[$soId] = $reserved;
+            }
+        }
+
+        // Identify ROs needing fallback lookup (partner_id + lot_id present, but no rental_id reserved lots)
+        $fallbackLotIds = [];
+        $fallbackPartnerIds = [];
+        foreach ($ros as $ro) {
+            $lotId = is_array($ro['lot_id'] ?? null) ? $ro['lot_id'][0] : null;
+            $partnerId = is_array($ro['partner_id'] ?? null) ? $ro['partner_id'][0] : null;
+            $rentalId = is_array($ro['rental_id'] ?? null) ? $ro['rental_id'][0] : null;
+            if ($lotId && $partnerId && (!$rentalId || empty($rentalReservedLots[$rentalId]))) {
+                $fallbackLotIds[] = $lotId;
+                $fallbackPartnerIds[] = $partnerId;
+            }
+        }
+
+        $lotPartnerReserved = [];
+        $partnersWithRentalSos = [];
+        $fallbackLotIds = array_values(array_unique($fallbackLotIds));
+        $fallbackPartnerIds = array_values(array_unique($fallbackPartnerIds));
+
+        if (!empty($fallbackLotIds)) {
+            $fallbackOrderIds = [];
+            $fallbackLines = [];
+            foreach (array_chunk($fallbackLotIds, 500) as $lotChunk) {
+                $res = $this->odooCall('object', 'execute_kw', [
+                    $this->db, $this->uid, $this->apiKey,
+                    'sale.order.line', 'search_read',
+                    [[['reserved_lot_ids', 'in', $lotChunk], ['order_id.state', '!=', 'cancel']]],
+                    ['fields' => ['order_id', 'reserved_lot_ids']]
+                ]);
+                if ($res['success']) {
+                    foreach ($res['result'] ?? [] as $ln) {
+                        $fallbackLines[] = $ln;
+                        if (!empty($ln['order_id'][0])) {
+                            $fallbackOrderIds[] = $ln['order_id'][0];
+                        }
+                    }
+                }
+            }
+            $fallbackOrderMap = !empty($fallbackOrderIds)
+                ? $this->odooBatchRead('sale.order', $fallbackOrderIds, ['id', 'partner_id'])
+                : [];
+
+            foreach ($fallbackLines as $ln) {
+                $oid = $ln['order_id'][0] ?? null;
+                $pid = ($oid && !empty($fallbackOrderMap[$oid]['partner_id'][0])) ? $fallbackOrderMap[$oid]['partner_id'][0] : null;
+                if ($pid) {
+                    foreach ($ln['reserved_lot_ids'] ?? [] as $rLotId) {
+                        $lotPartnerReserved[$rLotId][$pid] = true;
+                    }
+                }
+            }
+
+            foreach (array_chunk($fallbackPartnerIds, 500) as $pChunk) {
+                $res = $this->odooCall('object', 'execute_kw', [
+                    $this->db, $this->uid, $this->apiKey,
+                    'sale.order', 'search_read',
+                    [[['partner_id', 'in', $pChunk], ['is_rental_order', '=', true], ['state', '!=', 'cancel']]],
+                    ['fields' => ['partner_id']]
+                ]);
+                if ($res['success']) {
+                    foreach ($res['result'] ?? [] as $so) {
+                        if (!empty($so['partner_id'][0])) {
+                            $partnersWithRentalSos[$so['partner_id'][0]] = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        return $this->evaluateUnitStatusFromMaps($ros, $rentalReservedLots, $lotPartnerReserved, $partnersWithRentalSos);
+    }
+
+    /**
+     * Evaluate Ori / GS status for each RO using pre-loaded SO maps.
+     */
+    private function evaluateUnitStatusFromMaps(array $ros, array $rentalReservedLots, array $lotPartnerReserved, array $partnersWithRentalSos): array
+    {
+        $statusMap = [];
+        foreach ($ros as $ro) {
+            $jobNo = $ro['name'] ?? null;
+            $lotId = is_array($ro['lot_id'] ?? null) ? $ro['lot_id'][0] : null;
+            $partnerId = is_array($ro['partner_id'] ?? null) ? $ro['partner_id'][0] : null;
+            $rentalId = is_array($ro['rental_id'] ?? null) ? $ro['rental_id'][0] : null;
+
+            if (!$jobNo || !$lotId || !$partnerId) {
+                continue;
+            }
+
+            if ($rentalId && !empty($rentalReservedLots[$rentalId])) {
+                $statusMap[$jobNo] = isset($rentalReservedLots[$rentalId][$lotId]) ? 'Ori' : 'GS';
+            } elseif (isset($lotPartnerReserved[$lotId][$partnerId])) {
+                $statusMap[$jobNo] = 'Ori';
+            } elseif (isset($partnersWithRentalSos[$partnerId])) {
+                $statusMap[$jobNo] = 'GS';
+            }
+        }
+        return $statusMap;
+    }
+
+    /**
+     * Backfill unit_status ('Ori' / 'GS') on existing Odoo-synced htransaksi rows.
+     */
+    public function backfillUnitStatus(): array
+    {
+        if (!$this->setting) {
+            return ['success' => false, 'message' => 'Odoo settings not configured.'];
+        }
+
+        try {
+            $authData = $this->odooCall('common', 'authenticate', [$this->db, $this->user, $this->apiKey, (object)[]]);
+            if (!$authData['success'] || empty($authData['result'])) {
+                $errorMsg = $authData['error'] ?? 'Authentication failed';
+                return ['success' => false, 'message' => "Odoo Auth Failed: $errorMsg"];
+            }
+            $this->uid = $authData['result'];
+
+            // 1. Pre-load all non-cancelled rental SOs & reserved lots once
+            $rentalReservedLots = [];
+            $lotPartnerReserved = [];
+            $partnersWithRentalSos = [];
+            $soLineIds = [];
+            $soMeta = [];
+
+            $offset = 0;
+            $limit = 2000;
+            do {
+                $res = $this->odooCall('object', 'execute_kw', [
+                    $this->db, $this->uid, $this->apiKey,
+                    'sale.order', 'search_read',
+                    [[['state', '!=', 'cancel'], ['is_rental_order', '=', true]]],
+                    ['fields' => ['id', 'partner_id', 'order_line'], 'offset' => $offset, 'limit' => $limit]
+                ]);
+                if (!$res['success']) {
+                    return ['success' => false, 'message' => 'Failed to fetch rental SOs: ' . ($res['error'] ?? 'Unknown error')];
+                }
+                $orders = $res['result'] ?? [];
+                foreach ($orders as $so) {
+                    $pid = is_array($so['partner_id'] ?? null) ? $so['partner_id'][0] : null;
+                    if ($pid) {
+                        $partnersWithRentalSos[$pid] = true;
+                    }
+                    $soMeta[$so['id']] = ['partner_id' => $pid, 'lines' => $so['order_line'] ?? []];
+                    foreach ($so['order_line'] ?? [] as $lid) {
+                        $soLineIds[] = $lid;
+                    }
+                }
+                if (count($orders) < $limit) {
+                    break;
+                }
+                $offset += $limit;
+            } while (true);
+
+            $lineMap = !empty($soLineIds)
+                ? $this->odooBatchRead('sale.order.line', $soLineIds, ['id', 'reserved_lot_ids'])
+                : [];
+
+            foreach ($soMeta as $soId => $meta) {
+                $pid = $meta['partner_id'];
+                foreach ($meta['lines'] as $lid) {
+                    foreach ($lineMap[$lid]['reserved_lot_ids'] ?? [] as $rLotId) {
+                        $rentalReservedLots[$soId][$rLotId] = true;
+                        if ($pid) {
+                            $lotPartnerReserved[$rLotId][$pid] = true;
+                        }
+                    }
+                }
+            }
+
+            // 2. Scan all repair.orders with partner_id & lot_id and update htransaksi in bulk
+            $roOffset = 0;
+            $roLimit = 2000;
+            $oriCount = 0;
+            $gsCount = 0;
+            $updatedRows = 0;
+
+            do {
+                $roRes = $this->odooCall('object', 'execute_kw', [
+                    $this->db, $this->uid, $this->apiKey,
+                    'repair.order', 'search_read',
+                    [[['partner_id', '!=', false], ['lot_id', '!=', false]]],
+                    ['fields' => ['name', 'lot_id', 'partner_id', 'rental_id'], 'offset' => $roOffset, 'limit' => $roLimit, 'order' => 'id asc']
+                ]);
+                if (!$roRes['success']) {
+                    return ['success' => false, 'message' => 'Failed to fetch repair orders: ' . ($roRes['error'] ?? 'Unknown error')];
+                }
+                $ros = $roRes['result'] ?? [];
+                if (empty($ros)) {
+                    break;
+                }
+
+                $statusMap = $this->evaluateUnitStatusFromMaps($ros, $rentalReservedLots, $lotPartnerReserved, $partnersWithRentalSos);
+                $oriJobs = [];
+                $gsJobs = [];
+                foreach ($statusMap as $jobNo => $st) {
+                    if ($st === 'Ori') {
+                        $oriJobs[] = $jobNo;
+                    } elseif ($st === 'GS') {
+                        $gsJobs[] = $jobNo;
+                    }
+                }
+
+                if (!empty($oriJobs)) {
+                    foreach (array_chunk($oriJobs, 1000) as $chunk) {
+                        $updatedRows += DB::table('htransaksi')->whereIn('nomor_job', $chunk)->update(['unit_status' => 'Ori']);
+                    }
+                    $oriCount += count($oriJobs);
+                }
+                if (!empty($gsJobs)) {
+                    foreach (array_chunk($gsJobs, 1000) as $chunk) {
+                        $updatedRows += DB::table('htransaksi')->whereIn('nomor_job', $chunk)->update(['unit_status' => 'GS']);
+                    }
+                    $gsCount += count($gsJobs);
+                }
+
+                if (count($ros) < $roLimit) {
+                    break;
+                }
+                $roOffset += $roLimit;
+            } while (true);
+
+            return [
+                'success' => true,
+                'message' => "Backfill completed: {$oriCount} Ori JOs, {$gsCount} GS JOs ({$updatedRows} DB rows updated).",
+                'ori_jobs' => $oriCount,
+                'gs_jobs' => $gsCount,
+                'updated_rows' => $updatedRows,
+            ];
+        } catch (\Exception $e) {
+            Log::error('Backfill Unit Status Error: ' . $e->getMessage());
+            return ['success' => false, 'message' => 'Error: ' . $e->getMessage()];
+        }
+    }
+
+    /**
+     * Convert an Odoo UTC datetime string to Asia/Jakarta (Y-m-d H:i:s).
+     */
+    private function convertOdooUtcToJakarta(?string $utcDateTime): ?string
+    {
+        if (empty($utcDateTime)) {
+            return null;
+        }
+        try {
+            return Carbon::createFromFormat('Y-m-d H:i:s', $utcDateTime, 'UTC')
+                ->setTimezone('Asia/Jakarta')
+                ->format('Y-m-d H:i:s');
+        } catch (\Exception $e) {
+            return $utcDateTime;
+        }
+    }
+
+    /**
+     * Batch read an Odoo model by IDs in chunks of 2000.
+     */
+    private function odooBatchRead(string $model, array $ids, array $fields): array
+    {
+        $map = [];
+        foreach (array_chunk(array_values(array_unique(array_filter($ids))), 2000) as $chunk) {
+            $res = $this->odooCall('object', 'execute_kw', [
+                $this->db, $this->uid, $this->apiKey,
+                $model, 'read',
+                [$chunk],
+                ['fields' => $fields]
+            ]);
+            if (!$res['success']) {
+                throw new \RuntimeException("Failed to fetch {$model} records: " . ($res['error'] ?? 'Unknown error'));
+            }
+            foreach ($res['result'] ?? [] as $row) {
+                $map[$row['id']] = $row;
+            }
+        }
+        return $map;
+    }
+
+    /**
+     * Sync rental starts from Odoo to mobil table.
+     * - tanggal_start_sewa uses the earliest non-cancelled SO actual_start_rental linked to /OUT/ pickings (falls back to /OUT/ date).
+     * - km_start_sewa & rental_reference remain sourced from the latest /OUT/ movement.
      */
     public function syncRentalStarts($sourceType = 'Manual'): array
     {
@@ -930,6 +1253,8 @@ class OdooSyncService
             $offset = 0;
             $limit = 2000;
             $latestRentals = [];
+            $movesDescByLot = [];
+            $pickingIds = [];
 
             do {
                 $batch = $this->odooCall('object', 'execute_kw', [
@@ -941,7 +1266,7 @@ class OdooSyncService
                         ['lot_id', '!=', false]
                     ]],
                     [
-                        'fields' => ['id', 'reference', 'lot_id', 'date', 'latest_km'],
+                        'fields' => ['id', 'reference', 'lot_id', 'date', 'latest_km', 'picking_id'],
                         'order' => 'date desc',
                         'offset' => $offset,
                         'limit' => $limit
@@ -956,22 +1281,20 @@ class OdooSyncService
 
                 foreach ($records as $r) {
                     $lotName = is_array($r['lot_id']) ? $r['lot_id'][1] : null;
-                    if ($lotName && !isset($latestRentals[$lotName])) {
-                        // Date is UTC in Odoo, convert to Asia/Jakarta
-                        $dateJakarta = null;
-                        if (!empty($r['date'])) {
-                            try {
-                                $dateJakarta = Carbon::createFromFormat('Y-m-d H:i:s', $r['date'], 'UTC')
-                                    ->setTimezone('Asia/Jakarta')
-                                    ->format('Y-m-d H:i:s');
-                            } catch (\Exception $e) {
-                                $dateJakarta = $r['date'];
-                            }
-                        }
+                    if (!$lotName) {
+                        continue;
+                    }
 
+                    $pickingId = is_array($r['picking_id'] ?? null) ? $r['picking_id'][0] : null;
+                    if ($pickingId) {
+                        $movesDescByLot[$lotName][] = $pickingId;
+                        $pickingIds[] = $pickingId;
+                    }
+
+                    if (!isset($latestRentals[$lotName])) {
                         $latestRentals[$lotName] = [
                             'ref' => $r['reference'] ?? null,
-                            'date' => $dateJakarta,
+                            'date' => $this->convertOdooUtcToJakarta($r['date'] ?? null),
                             'km' => $r['latest_km'] ?? null,
                         ];
                     }
@@ -983,6 +1306,31 @@ class OdooSyncService
 
                 $offset += $limit;
             } while (true);
+
+            // Resolve earliest non-cancelled SO actual_start_rental via /OUT/ pickings
+            $pickingMap = $this->odooBatchRead('stock.picking', $pickingIds, ['id', 'sale_id']);
+            $saleIds = [];
+            foreach ($pickingMap as $pick) {
+                if (!empty($pick['sale_id']) && is_array($pick['sale_id'])) {
+                    $saleIds[] = $pick['sale_id'][0];
+                }
+            }
+            $saleOrderMap = $this->odooBatchRead('sale.order', $saleIds, ['id', 'actual_start_rental', 'state']);
+
+            foreach ($latestRentals as $lotName => &$rentalData) {
+                $lotPickingsAsc = array_reverse($movesDescByLot[$lotName] ?? []);
+                foreach ($lotPickingsAsc as $pid) {
+                    $pick = $pickingMap[$pid] ?? null;
+                    $saleId = ($pick && !empty($pick['sale_id']) && is_array($pick['sale_id'])) ? $pick['sale_id'][0] : null;
+                    $so = $saleId ? ($saleOrderMap[$saleId] ?? null) : null;
+
+                    if ($so && ($so['state'] ?? '') !== 'cancel' && !empty($so['actual_start_rental'])) {
+                        $rentalData['date'] = $this->convertOdooUtcToJakarta($so['actual_start_rental']);
+                        break;
+                    }
+                }
+            }
+            unset($rentalData);
 
             // Batch update Mobil records
             $updatedCount = 0;

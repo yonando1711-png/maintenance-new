@@ -112,6 +112,19 @@ class MainController extends Controller
                     $vehicle->last_job_km = $lastJob ? $lastJob->posisi_km : '-';
                     $vehicle->total_cost = $totalCost ?? 0;
 
+                    if ($customerID) {
+                        $statuses = (clone $baseQuery)->whereNotNull('unit_status')->distinct()->pluck('unit_status')->toArray();
+                        if (in_array('Ori', $statuses, true)) {
+                            $vehicle->unit_status = 'Ori';
+                        } elseif (in_array('GS', $statuses, true)) {
+                            $vehicle->unit_status = 'GS';
+                        } else {
+                            $vehicle->unit_status = '-';
+                        }
+                    } else {
+                        $vehicle->unit_status = '-';
+                    }
+
                     return $vehicle;
                 });
         }

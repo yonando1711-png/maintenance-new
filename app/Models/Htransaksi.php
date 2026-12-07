@@ -15,6 +15,7 @@ class Htransaksi extends Model
     protected $fillable = [
         'id',
         'id_customer',
+        'unit_status',
         'nomor_job',
         'tanggal_job',
         'nomor_chassis',

@@ -178,6 +178,7 @@
                                     <th>Tahun</th>
                                     <th>Warna</th>
                                     <th>Nomor Mesin</th>
+                                    <th class="text-center">Status</th>
                                     <th>Beli</th>
                                     <th>Tanggal Start Sewa</th>
                                     <th>KM Start Sewa</th>
@@ -190,13 +191,22 @@
                             </thead>
                             <tbody>
                             @foreach($vehicleResults as $v)
-                            <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors">
+                            <tr data-unit-status="{{ $v->unit_status ?? '-' }}" class="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors">
                                 <td class="sticky-col font-bold text-slate-900 dark:text-white">{{ $v->nomor_polisi ?: '-' }}</td>
                                 <td>{{ $v->nomor_chassis ?: '-' }}</td>
                                 <td>{{ $v->model ?: '-' }}</td>
                                 <td>{{ $v->tahun_pembuatan ?: '-' }}</td>
                                 <td>{{ $v->warna ?: '-' }}</td>
                                 <td>{{ $v->nomor_mesin ?: '-' }}</td>
+                                <td class="text-center">
+                                    @if(($v->unit_status ?? '-') === 'Ori')
+                                        <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300">Ori</span>
+                                    @elseif(($v->unit_status ?? '-') === 'GS')
+                                        <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300">GS</span>
+                                    @else
+                                        <span class="text-slate-400">-</span>
+                                    @endif
+                                </td>
                                 <td>{{ $v->tanggal_pembelian ?: '-' }}</td>
                                 <td>{{ $v->tanggal_start_sewa ? \Carbon\Carbon::parse($v->tanggal_start_sewa)->format('Y-m-d') : '-' }}</td>
                                 <td>{{ is_numeric($v->km_start_sewa) ? number_format((float)$v->km_start_sewa, 0, ',', '.') : ($v->km_start_sewa ?: '-') }}</td>
@@ -526,6 +536,19 @@ $(document).ready(function() {
                     className: 'btn-export'
                 },
                 {
+                    extend: 'excelHtml5',
+                    title: '',
+                    filename: 'Vehicle maintenance record (Tanpa GS)',
+                    exportOptions: {
+                        columns: ':not(:last-child)',
+                        rows: function(idx, data, node) {
+                            return $(node).attr('data-unit-status') !== 'GS';
+                        }
+                    },
+                    text: '<span class="flex items-center gap-1"><svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"></path></svg>Excel (Tanpa GS)</span>',
+                    className: 'btn-export'
+                },
+                {
                     extend: 'pdfHtml5',
                     orientation: 'landscape',
                     pageSize: 'A4',
@@ -539,9 +562,23 @@ $(document).ready(function() {
                     extend: 'pdfHtml5',
                     orientation: 'landscape',
                     pageSize: 'A4',
+                    filename: 'Vehicle maintenance record (Tanpa GS)',
+                    exportOptions: {
+                        columns: ':not(:last-child)',
+                        rows: function(idx, data, node) {
+                            return $(node).attr('data-unit-status') !== 'GS';
+                        }
+                    },
+                    text: '<span class="flex items-center gap-1"><svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 21h10a2 2 0 002-2V9.414a1 1 0 00-.293-.707l-5.414-5.414A1 1 0 0012.586 3H7a2 2 0 00-2 2v14a2 2 0 002 2z"></path></svg>PDF (Tanpa GS)</span>',
+                    className: 'btn-export'
+                },
+                {
+                    extend: 'pdfHtml5',
+                    orientation: 'landscape',
+                    pageSize: 'A4',
                     filename: 'Vehicle maintenance record',
                     exportOptions: {
-                        columns: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+                        columns: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
                     },
                     text: '<span class="flex items-center gap-1"><svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 21h10a2 2 0 002-2V9.414a1 1 0 00-.293-.707l-5.414-5.414A1 1 0 0012.586 3H7a2 2 0 00-2 2v14a2 2 0 002 2z"></path></svg>PDF Tanpa Harga</span>',
                     className: 'btn-export'
