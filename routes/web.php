@@ -54,8 +54,8 @@ Route::middleware('auth')->group(function () {
             ->where('nomor_job', '.*')
             ->name('repair.job.details');
         Route::get('/batch-export', [\App\Http\Controllers\BatchExportController::class, 'index'])->name('batch.export');
-        Route::get('/batch-export-preview', [\App\Http\Controllers\BatchExportController::class, 'preview'])->name('batch.export.preview');
-        Route::get('/batch-export-download', [\App\Http\Controllers\BatchExportController::class, 'download'])->name('batch.export.download');
+        Route::match(['get', 'post'], '/batch-export-preview', [\App\Http\Controllers\BatchExportController::class, 'preview'])->name('batch.export.preview');
+        Route::match(['get', 'post'], '/batch-export-download', [\App\Http\Controllers\BatchExportController::class, 'download'])->name('batch.export.download');
         Route::get('/batch-export-product', [\App\Http\Controllers\BatchProductExportController::class, 'index'])->name('batch.export.product');
         Route::get('/batch-export-product-preview', [\App\Http\Controllers\BatchProductExportController::class, 'preview'])->name('batch.export.product.preview');
         Route::get('/batch-export-product-download', [\App\Http\Controllers\BatchProductExportController::class, 'download'])->name('batch.export.product.download');

@@ -48,21 +48,8 @@ class BatchVehicleSummaryExport implements FromCollection, WithHeadings, ShouldA
         }
 
         $vehicles = Mobil::whereIn('nomor_polisi', $this->plates)->get()->keyBy('nomor_polisi');
-
-        $query = Htransaksi::with(['mobil'])
-            ->whereHas('mobil', function ($q) {
-                $q->whereIn('nomor_polisi', $this->plates);
-            });
-
-        if ($this->startDate && $this->endDate) {
-            $query->whereBetween('tanggal_job', [$this->startDate, $this->endDate]);
-        } elseif ($this->startDate) {
-            $query->where('tanggal_job', '>=', $this->startDate);
-        } elseif ($this->endDate) {
-            $query->where('tanggal_job', '<=', $this->endDate);
-        }
-
-        $transactions = $query->get();
+        $chassisList = $vehicles->pluck('nomor_chassis')->filter()->unique()->values()->all();
+        $statsByChassis = Htransaksi::summarizeClosedByChassis($chassisList, $this->startDate, $this->endDate);
 
         $rows = [];
         $totalJobs = 0;
@@ -73,14 +60,12 @@ class BatchVehicleSummaryExport implements FromCollection, WithHeadings, ShouldA
         $no = 1;
         foreach ($this->plates as $nopol) {
             $v = $vehicles->get($nopol);
-            $vTx = $transactions->filter(function ($t) use ($nopol) {
-                return ($t->mobil->nomor_polisi ?? '') === $nopol;
-            });
+            $stat = $v ? $statsByChassis->get($v->nomor_chassis) : null;
 
-            $vCost = (float) $vTx->sum('harga_total');
-            $vTax = (float) $vTx->sum('harga_pajak');
+            $vCost = (float) ($stat->total_cost ?? 0);
+            $vTax = (float) ($stat->total_tax ?? 0);
             $vGrand = $vCost + $vTax;
-            $vJobCount = $vTx->count();
+            $vJobCount = (int) ($stat->tx_count ?? 0);
 
             $totalJobs += $vJobCount;
             $overallCost += $vCost;

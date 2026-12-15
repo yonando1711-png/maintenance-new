@@ -726,18 +726,9 @@
                         let merged = Array.from(current);
                         self.selectedPlates = merged;
 
-                        // Sync with Select2
-                        let $select = $('#batch_nomor_polisi_select');
-                        merged.forEach(val => {
-                            if ($select.find("option[value='" + val + "']").length === 0) {
-                                let newOption = new Option(val, val, true, true);
-                                $select.append(newOption);
-                            }
-                        });
-                        $select.val(merged).trigger('change');
-
+                        // Sync with Select2 (triggers 'change' -> fetchPreview once)
+                        self.syncPlatesToSelect2(merged);
                         self.uploadStatusMessage = 'Berhasil mendeteksi ' + extracted.length + ' nomor polisi dari file (' + file.name + ')!';
-                        self.fetchPreview();
 
                         // Reset input
                         event.target.value = '';
@@ -768,19 +759,29 @@
                 let merged = Array.from(current);
                 this.selectedPlates = merged;
 
-                // Update Select2 options
-                let $select = $('#batch_nomor_polisi_select');
-                merged.forEach(val => {
-                    if ($select.find("option[value='" + val + "']").length === 0) {
-                        let newOption = new Option(val, val, true, true);
-                        $select.append(newOption);
-                    }
-                });
-                $select.val(merged).trigger('change');
+                // Sync with Select2 (triggers 'change' -> fetchPreview once)
+                this.syncPlatesToSelect2(merged);
                 this.uploadStatusMessage = 'Berhasil menambahkan ' + items.length + ' nomor polisi dari teks!';
                 this.bulkInputText = '';
                 this.showBulkInput = false;
-                this.fetchPreview();
+            },
+
+            syncPlatesToSelect2(merged) {
+                let $select = $('#batch_nomor_polisi_select');
+                let selectEl = $select[0];
+                if (selectEl) {
+                    let existing = new Set(Array.from(selectEl.options, opt => opt.value));
+                    let fragment = document.createDocumentFragment();
+                    merged.forEach(val => {
+                        if (!existing.has(val)) {
+                            fragment.appendChild(new Option(val, val, true, true));
+                        }
+                    });
+                    if (fragment.childNodes.length > 0) {
+                        selectEl.appendChild(fragment);
+                    }
+                }
+                $select.val(merged).trigger('change');
             },
 
             removePlate(plate) {
@@ -815,7 +816,9 @@
 
                 $.ajax({
                     url: "{{ route('maintenance.batch.export.preview') }}",
+                    method: 'POST',
                     data: {
+                        _token: "{{ csrf_token() }}",
                         nomor_polisi: self.selectedPlates.join(','),
                         start_date: self.startDate,
                         end_date: self.endDate
@@ -825,6 +828,11 @@
                     },
                     error: function(err) {
                         console.error('Failed to fetch preview', err);
+                        if (err && err.status === 419) {
+                            alert('Sesi halaman sudah kedaluwarsa. Silakan refresh halaman lalu coba lagi.');
+                        } else {
+                            alert('Gagal memuat preview data kendaraan. Silakan coba lagi.');
+                        }
                     },
                     complete: function() {
                         self.loading = false;
@@ -843,7 +851,9 @@
 
                 $.ajax({
                     url: "{{ route('maintenance.batch.export.download') }}",
+                    method: 'POST',
                     data: {
+                        _token: "{{ csrf_token() }}",
                         nomor_polisi: self.selectedPlates.join(','),
                         start_date: self.startDate,
                         end_date: self.endDate,
@@ -874,9 +884,15 @@
             triggerDownload(format, type = 'detail') {
                 if (this.selectedPlates.length === 0) return;
                 let form = document.createElement('form');
-                form.method = 'GET';
+                form.method = 'POST';
                 form.action = "{{ route('maintenance.batch.export.download') }}";
                 form.style.display = 'none';
+
+                let inputToken = document.createElement('input');
+                inputToken.type = 'hidden';
+                inputToken.name = '_token';
+                inputToken.value = "{{ csrf_token() }}";
+                form.appendChild(inputToken);
 
                 let inputPlates = document.createElement('input');
                 inputPlates.type = 'hidden';
@@ -932,7 +948,9 @@
 
                 $.ajax({
                     url: "{{ route('maintenance.batch.export.download') }}",
+                    method: 'POST',
                     data: {
+                        _token: "{{ csrf_token() }}",
                         nomor_polisi: self.selectedPlates.join(','),
                         start_date: self.startDate,
                         end_date: self.endDate,

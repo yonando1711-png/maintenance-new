@@ -69,24 +69,10 @@ class BatchExportController extends Controller
             ]);
         }
 
-        // Fetch vehicle details
+        // Fetch vehicle details and SQL-aggregated closed job stats by chassis
         $vehicles = Mobil::whereIn('nomor_polisi', $plates)->get()->keyBy('nomor_polisi');
-
-        // Build transaction query
-        $query = Htransaksi::with(['mobil', 'supplier'])
-            ->whereHas('mobil', function ($q) use ($plates) {
-                $q->whereIn('nomor_polisi', $plates);
-            });
-
-        if ($start && $end) {
-            $query->whereBetween('tanggal_job', [$start, $end]);
-        } elseif ($start) {
-            $query->where('tanggal_job', '>=', $start);
-        } elseif ($end) {
-            $query->where('tanggal_job', '<=', $end);
-        }
-
-        $transactions = $query->get();
+        $chassisList = $vehicles->pluck('nomor_chassis')->filter()->unique()->values()->all();
+        $statsByChassis = Htransaksi::summarizeClosedByChassis($chassisList, $start, $end);
 
         $vehicleStats = [];
         $totalCost = 0;
@@ -94,14 +80,12 @@ class BatchExportController extends Controller
 
         foreach ($plates as $nopol) {
             $v = $vehicles->get($nopol);
-            $vTx = $transactions->filter(function ($t) use ($nopol) {
-                return ($t->mobil->nomor_polisi ?? '') === $nopol;
-            });
+            $stat = $v ? $statsByChassis->get($v->nomor_chassis) : null;
 
-            $vTotal = $vTx->sum(function ($t) {
-                return ($t->harga_total ?? 0) + ($t->harga_pajak ?? 0);
-            });
-            $vTax = $vTx->sum('harga_pajak');
+            // Subtotal biaya excluding PPN (PPN is shown separately in totalTax)
+            $vTotal = (float) ($stat->total_cost ?? 0);
+            $vTax = (float) ($stat->total_tax ?? 0);
+            $vCount = (int) ($stat->tx_count ?? 0);
 
             $vehicleStats[] = [
                 'nomor_polisi' => $nopol,
@@ -111,8 +95,8 @@ class BatchExportController extends Controller
                 'tahun_pembuatan' => $v->tahun_pembuatan ?? '-',
                 'warna' => $v->warna ?? '-',
                 'kode_sup' => $v->kode_sup ?? '-',
-                'transaction_count' => $vTx->count(),
-                'total_cost' => (float) $vTotal,
+                'transaction_count' => $vCount,
+                'total_cost' => $vTotal,
                 'total_cost_formatted' => 'Rp ' . number_format($vTotal, 0, ',', '.'),
             ];
 
@@ -124,7 +108,7 @@ class BatchExportController extends Controller
             'success' => true,
             'vehicles' => $vehicleStats,
             'totalVehicles' => count($plates),
-            'totalTransactions' => $transactions->count(),
+            'totalTransactions' => (int) $statsByChassis->sum('tx_count'),
             'grandTotal' => (float) $totalCost,
             'grandTotalFormatted' => 'Rp ' . number_format($totalCost, 0, ',', '.'),
             'totalTax' => (float) $totalTax,
@@ -161,21 +145,8 @@ class BatchExportController extends Controller
             if ($format === 'json') {
                 try {
                     $vehicles = Mobil::whereIn('nomor_polisi', $plates)->get()->keyBy('nomor_polisi');
-
-                    $query = Htransaksi::with(['mobil'])
-                        ->whereHas('mobil', function ($q) use ($plates) {
-                            $q->whereIn('nomor_polisi', $plates);
-                        });
-
-                    if ($start && $end) {
-                        $query->whereBetween('tanggal_job', [$start, $end]);
-                    } elseif ($start) {
-                        $query->where('tanggal_job', '>=', $start);
-                    } elseif ($end) {
-                        $query->where('tanggal_job', '<=', $end);
-                    }
-
-                    $transactions = $query->get();
+                    $chassisList = $vehicles->pluck('nomor_chassis')->filter()->unique()->values()->all();
+                    $statsByChassis = Htransaksi::summarizeClosedByChassis($chassisList, $start, $end);
 
                     $rows = [];
                     $totalJobs = 0;
@@ -185,14 +156,12 @@ class BatchExportController extends Controller
 
                     foreach ($plates as $nopol) {
                         $v = $vehicles->get($nopol);
-                        $vTx = $transactions->filter(function ($t) use ($nopol) {
-                            return ($t->mobil->nomor_polisi ?? '') === $nopol;
-                        });
+                        $stat = $v ? $statsByChassis->get($v->nomor_chassis) : null;
 
-                        $vCost = (float) $vTx->sum('harga_total');
-                        $vTax = (float) $vTx->sum('harga_pajak');
+                        $vCost = (float) ($stat->total_cost ?? 0);
+                        $vTax = (float) ($stat->total_tax ?? 0);
                         $vGrand = $vCost + $vTax;
-                        $vJobCount = $vTx->count();
+                        $vJobCount = (int) ($stat->tx_count ?? 0);
 
                         $totalJobs += $vJobCount;
                         $overallCost += $vCost;
@@ -239,6 +208,7 @@ class BatchExportController extends Controller
         }
 
         $query = Htransaksi::with(['mobil', 'supplier', 'dtransaksi'])
+            ->closed()
             ->whereHas('mobil', function ($q) use ($plates) {
                 $q->whereIn('nomor_polisi', $plates);
             });
@@ -272,6 +242,9 @@ class BatchExportController extends Controller
         // Format for PDF data generation (returns grouped data per vehicle for client-side pdfmake)
         $vehicles = Mobil::whereIn('nomor_polisi', $plates)->get()->keyBy('nomor_polisi');
         $transactions = $query->get();
+        $txByPlate = $transactions->groupBy(function ($t) {
+            return $t->mobil->nomor_polisi ?? '';
+        });
 
         $groupedData = [];
         $overallGrandTotal = 0;
@@ -279,16 +252,15 @@ class BatchExportController extends Controller
 
         foreach ($plates as $nopol) {
             $v = $vehicles->get($nopol);
-            $vTransactions = $transactions->filter(function ($t) use ($nopol) {
-                return ($t->mobil->nomor_polisi ?? '') === $nopol;
-            });
+            $vTransactions = $txByPlate->get($nopol, collect());
 
             $txRows = [];
             $vTotalCost = 0;
             $vTaxCost = 0;
 
             foreach ($vTransactions as $t) {
-                $vTotalCost += ($t->harga_total ?? 0) + ($t->harga_pajak ?? 0);
+                // Batch Kendaraan totals intentionally exclude PPN
+                $vTotalCost += ($t->harga_total ?? 0);
                 $vTaxCost += ($t->harga_pajak ?? 0);
 
                 $details = $t->dtransaksi;
@@ -365,7 +337,7 @@ class BatchExportController extends Controller
                 }
             }
 
-            $overallGrandTotal += $vTotalCost;
+            $overallGrandTotal += ($vTotalCost + $vTaxCost);
             $overallTax += $vTaxCost;
 
             $groupedData[] = [

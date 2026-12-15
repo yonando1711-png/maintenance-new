@@ -56,7 +56,8 @@ debug_*.php
 temp_*.php
 customers.json
 scratch/
-session_log*.md
+*.md
+!README.md
 database/seeders/AdminUserSeeder.php
 
 # Office temporary lock files
