@@ -16,6 +16,9 @@
             </h1>
             <p class="text-slate-500 dark:text-slate-400 text-sm mt-1">Operational Cost Report</p>
         </div>
+        <div class="flex items-center gap-2">
+            @include('partials.last-sync-badge')
+        </div>
     </div>
 
     <div class="p-6">
