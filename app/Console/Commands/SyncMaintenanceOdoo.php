@@ -2,8 +2,9 @@
 
 namespace App\Console\Commands;
 
-use Illuminate\Console\Command;
+use App\Models\OdooSetting;
 use App\Services\OdooSyncService;
+use Illuminate\Console\Command;
 
 class SyncMaintenanceOdoo extends Command
 {
@@ -12,7 +13,7 @@ class SyncMaintenanceOdoo extends Command
      *
      * @var string
      */
-    protected $signature = 'maintenance:sync-odoo {--force : Force sync}';
+    protected $signature = 'maintenance:sync-odoo {--force : Force full sync by resetting last_sync}';
 
     /**
      * The console command description.
@@ -26,17 +27,59 @@ class SyncMaintenanceOdoo extends Command
      */
     public function handle()
     {
-        $this->info('Starting Maintenance Odoo Sync...');
-        
-        $service = new OdooSyncService();
-        $result = $service->sync('Scheduled');
+        @set_time_limit(0);
+        @ini_set('memory_limit', '1024M');
 
-        if ($result['success']) {
-            $this->info($result['message']);
-            return 0;
-        } else {
-            $this->error($result['message']);
-            return 1;
+        $isFullSync = (bool) $this->option('force');
+        $this->info('Starting Maintenance Odoo Sync' . ($isFullSync ? ' (FORCE FULL)' : '') . '...');
+
+        if ($isFullSync) {
+            $setting = OdooSetting::first();
+            if ($setting) {
+                $setting->update(['last_sync' => null]);
+            }
         }
+
+        $service = new OdooSyncService();
+        $phase = 'all';
+        $offset = 0;
+        $limit = 500;
+        $totalItems = 0;
+        $batch = 0;
+        $maxBatches = 500; // Safety ceiling (250,000 rows max per run)
+
+        do {
+            $batch++;
+            $result = $service->sync('Scheduled', null, $isFullSync, $phase, $offset, $limit);
+
+            if (empty($result['success'])) {
+                $this->error($result['message'] ?? 'Maintenance Odoo sync failed.');
+                return 1;
+            }
+
+            $batchItems = (int) ($result['items'] ?? 0);
+            $totalItems += $batchItems;
+            $hasMore = !empty($result['hasMore']);
+            $nextPhase = (string) ($result['phase'] ?? $phase);
+            $nextOffset = (int) ($result['nextOffset'] ?? 0);
+
+            $this->info("Batch #{$batch} (phase={$phase}, offset={$offset}): {$batchItems} items.");
+
+            if (!$hasMore) {
+                break;
+            }
+
+            // Guard against non-advancing cursor to prevent any infinite loop
+            if ($nextPhase === $phase && $nextOffset <= $offset) {
+                $this->warn('Sync cursor did not advance; stopping safely.');
+                break;
+            }
+
+            $phase = $nextPhase;
+            $offset = $nextOffset;
+        } while ($batch < $maxBatches);
+
+        $this->info("Maintenance Odoo Sync completed: {$totalItems} total items across {$batch} batch(es).");
+        return 0;
     }
 }

@@ -2,9 +2,14 @@
 
 @section('content')
 <div class="bg-white dark:bg-slate-900 rounded-3xl shadow-sm border border-slate-100 dark:border-slate-800 overflow-hidden theme-transition mb-6">
-    <div class="p-6 border-b border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/50">
-        <h1 class="text-2xl font-bold text-slate-800 dark:text-slate-100">Report</h1>
-        <p class="text-slate-500 dark:text-slate-400 text-sm mt-1">Operational Cost Report Filter</p>
+    <div class="p-6 border-b border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/50 flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
+        <div>
+            <h1 class="text-2xl font-bold text-slate-800 dark:text-slate-100">Report</h1>
+            <p class="text-slate-500 dark:text-slate-400 text-sm mt-1">Operational Cost Report Filter</p>
+        </div>
+        <div class="flex items-center gap-2">
+            @include('partials.last-sync-badge')
+        </div>
     </div>
 
     <div class="p-6">

@@ -11,6 +11,9 @@
             <h1 class="text-2xl font-bold text-slate-800 dark:text-slate-100">Repair Jobs</h1>
             <p class="text-slate-500 dark:text-slate-400 text-sm mt-1">Monitor open and closed repair orders from Odoo</p>
         </div>
+        <div class="flex items-center gap-2">
+            @include('partials.last-sync-badge')
+        </div>
     </div>
 
     <div class="p-6">

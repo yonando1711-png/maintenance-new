@@ -52,4 +52,4 @@ Schedule::call(function () {
         // Database not available or other error - skip silently
         \Illuminate\Support\Facades\Log::warning('Odoo scheduler check failed: ' . $e->getMessage());
     }
-})->everyMinute()->name('odoo-auto-sync-check');
+})->everyMinute()->name('odoo-auto-sync-check')->withoutOverlapping(30);
