@@ -47,9 +47,12 @@ class BatchVehicleSummaryExport implements FromCollection, WithHeadings, ShouldA
             return collect([]);
         }
 
-        $vehicles = Mobil::whereIn('nomor_polisi', $this->plates)->get()->keyBy('nomor_polisi');
-        $chassisList = $vehicles->pluck('nomor_chassis')->filter()->unique()->values()->all();
-        $statsByChassis = Htransaksi::summarizeClosedByChassis($chassisList, $this->startDate, $this->endDate);
+        $normalizedPlates = array_values(array_unique(array_map(fn($p) => strtoupper(trim($p)), $this->plates)));
+        $platePlaceholders = implode(',', array_fill(0, count($normalizedPlates), '?'));
+        $vehicles = Mobil::whereRaw("UPPER(TRIM(nomor_polisi)) IN ({$platePlaceholders})", $normalizedPlates)
+            ->get()
+            ->keyBy(fn($m) => strtoupper(trim((string) $m->nomor_polisi)));
+        $statsByPlate = Htransaksi::summarizeClosedByPlates($this->plates, $this->startDate, $this->endDate);
 
         $rows = [];
         $totalJobs = 0;
@@ -59,8 +62,9 @@ class BatchVehicleSummaryExport implements FromCollection, WithHeadings, ShouldA
 
         $no = 1;
         foreach ($this->plates as $nopol) {
-            $v = $vehicles->get($nopol);
-            $stat = $v ? $statsByChassis->get($v->nomor_chassis) : null;
+            $plateKey = strtoupper(trim($nopol));
+            $v = $vehicles->get($plateKey);
+            $stat = $statsByPlate->get($plateKey);
 
             $vCost = (float) ($stat->total_cost ?? 0);
             $vTax = (float) ($stat->total_tax ?? 0);

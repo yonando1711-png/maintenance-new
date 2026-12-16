@@ -69,18 +69,23 @@ class BatchExportController extends Controller
             ]);
         }
 
-        // Fetch vehicle details and SQL-aggregated closed job stats by chassis
-        $vehicles = Mobil::whereIn('nomor_polisi', $plates)->get()->keyBy('nomor_polisi');
-        $chassisList = $vehicles->pluck('nomor_chassis')->filter()->unique()->values()->all();
-        $statsByChassis = Htransaksi::summarizeClosedByChassis($chassisList, $start, $end);
+        // Fetch vehicle metadata (latest row per normalized plate) and deduplicated closed job stats per plate
+        $normalizedPlates = array_values(array_unique(array_map(fn($p) => strtoupper(trim($p)), $plates)));
+        $platePlaceholders = implode(',', array_fill(0, count($normalizedPlates), '?'));
+        $vehicles = Mobil::whereRaw("UPPER(TRIM(nomor_polisi)) IN ({$platePlaceholders})", $normalizedPlates)
+            ->get()
+            ->keyBy(fn($m) => strtoupper(trim((string) $m->nomor_polisi)));
+        $statsByPlate = Htransaksi::summarizeClosedByPlates($plates, $start, $end);
 
         $vehicleStats = [];
+        $totalTransactions = 0;
         $totalCost = 0;
         $totalTax = 0;
 
         foreach ($plates as $nopol) {
-            $v = $vehicles->get($nopol);
-            $stat = $v ? $statsByChassis->get($v->nomor_chassis) : null;
+            $plateKey = strtoupper(trim($nopol));
+            $v = $vehicles->get($plateKey);
+            $stat = $statsByPlate->get($plateKey);
 
             // Subtotal biaya excluding PPN (PPN is shown separately in totalTax)
             $vTotal = (float) ($stat->total_cost ?? 0);
@@ -100,6 +105,7 @@ class BatchExportController extends Controller
                 'total_cost_formatted' => 'Rp ' . number_format($vTotal, 0, ',', '.'),
             ];
 
+            $totalTransactions += $vCount;
             $totalCost += $vTotal;
             $totalTax += $vTax;
         }
@@ -108,7 +114,7 @@ class BatchExportController extends Controller
             'success' => true,
             'vehicles' => $vehicleStats,
             'totalVehicles' => count($plates),
-            'totalTransactions' => (int) $statsByChassis->sum('tx_count'),
+            'totalTransactions' => $totalTransactions,
             'grandTotal' => (float) $totalCost,
             'grandTotalFormatted' => 'Rp ' . number_format($totalCost, 0, ',', '.'),
             'totalTax' => (float) $totalTax,
@@ -144,9 +150,30 @@ class BatchExportController extends Controller
 
             if ($format === 'json') {
                 try {
-                    $vehicles = Mobil::whereIn('nomor_polisi', $plates)->get()->keyBy('nomor_polisi');
-                    $chassisList = $vehicles->pluck('nomor_chassis')->filter()->unique()->values()->all();
-                    $statsByChassis = Htransaksi::summarizeClosedByChassis($chassisList, $start, $end);
+                    if (empty($plates)) {
+                        return response()->json([
+                            'success' => true,
+                            'summaryRows' => [],
+                            'totalVehicles' => 0,
+                            'totalJobs' => 0,
+                            'overallCost' => 0,
+                            'overallCostFormatted' => 'Rp 0',
+                            'overallTax' => 0,
+                            'overallTaxFormatted' => 'Rp 0',
+                            'overallGrand' => 0,
+                            'overallGrandFormatted' => 'Rp 0',
+                            'startDate' => $start ? Carbon::parse($start)->format('d-m-Y') : null,
+                            'endDate' => $end ? Carbon::parse($end)->format('d-m-Y') : null,
+                            'generatedAt' => date('d-m-Y H:i:s'),
+                        ]);
+                    }
+
+                    $normalizedPlates = array_values(array_unique(array_map(fn($p) => strtoupper(trim($p)), $plates)));
+                    $platePlaceholders = implode(',', array_fill(0, count($normalizedPlates), '?'));
+                    $vehicles = Mobil::whereRaw("UPPER(TRIM(nomor_polisi)) IN ({$platePlaceholders})", $normalizedPlates)
+                        ->get()
+                        ->keyBy(fn($m) => strtoupper(trim((string) $m->nomor_polisi)));
+                    $statsByPlate = Htransaksi::summarizeClosedByPlates($plates, $start, $end);
 
                     $rows = [];
                     $totalJobs = 0;
@@ -155,8 +182,9 @@ class BatchExportController extends Controller
                     $overallGrand = 0;
 
                     foreach ($plates as $nopol) {
-                        $v = $vehicles->get($nopol);
-                        $stat = $v ? $statsByChassis->get($v->nomor_chassis) : null;
+                        $plateKey = strtoupper(trim($nopol));
+                        $v = $vehicles->get($plateKey);
+                        $stat = $statsByPlate->get($plateKey);
 
                         $vCost = (float) ($stat->total_cost ?? 0);
                         $vTax = (float) ($stat->total_tax ?? 0);
@@ -207,10 +235,30 @@ class BatchExportController extends Controller
             }
         }
 
+        if (empty($plates)) {
+            if ($format === 'xlsx' || $format === 'csv') {
+                $exportClass = new \App\Exports\BatchVehicleTransactionsExport(Htransaksi::whereRaw('1 = 0'), [], $withTanggalUpdate);
+                $ext = $format === 'xlsx' ? \Maatwebsite\Excel\Excel::XLSX : \Maatwebsite\Excel\Excel::CSV;
+                $filename = 'Batch_Maintenance_Export_' . date('Ymd_His') . '.' . $format;
+                return \Maatwebsite\Excel\Facades\Excel::download($exportClass, $filename, $ext);
+            }
+
+            return response()->json([
+                'success' => true,
+                'groupedData' => [],
+                'overallGrandTotal' => 0,
+                'overallTax' => 0,
+                'generatedAt' => date('d-m-Y H:i:s'),
+            ]);
+        }
+
+        $normalizedPlates = array_values(array_unique(array_map(fn($p) => strtoupper(trim($p)), $plates)));
+        $platePlaceholders = implode(',', array_fill(0, count($normalizedPlates), '?'));
+
         $query = Htransaksi::with(['mobil', 'supplier', 'dtransaksi'])
             ->closed()
-            ->whereHas('mobil', function ($q) use ($plates) {
-                $q->whereIn('nomor_polisi', $plates);
+            ->whereHas('mobil', function ($q) use ($platePlaceholders, $normalizedPlates) {
+                $q->whereRaw("UPPER(TRIM(nomor_polisi)) IN ({$platePlaceholders})", $normalizedPlates);
             });
 
         if ($start && $end) {
@@ -221,11 +269,11 @@ class BatchExportController extends Controller
             $query->where('tanggal_job', '<=', $end);
         }
 
-        // Sort by vehicle plate, then by tanggal_job
-        $query->join('mobil', 'htransaksi.nomor_chassis', '=', 'mobil.nomor_chassis')
-            ->select('htransaksi.*')
-            ->orderBy('mobil.nomor_polisi')
-            ->orderBy('htransaksi.tanggal_job', 'asc');
+        // Sort by vehicle plate (scalar subquery avoids row multiplication when mobil has duplicate chassis), then tanggal_job
+        $query->orderByRaw(
+            "(SELECT MIN(UPPER(TRIM(m.nomor_polisi))) FROM mobil m WHERE m.nomor_chassis = htransaksi.nomor_chassis AND UPPER(TRIM(m.nomor_polisi)) IN ({$platePlaceholders})) ASC",
+            $normalizedPlates
+        )->orderBy('htransaksi.tanggal_job', 'asc');
 
         if ($format === 'xlsx' || $format === 'csv') {
             try {
@@ -240,10 +288,12 @@ class BatchExportController extends Controller
         }
 
         // Format for PDF data generation (returns grouped data per vehicle for client-side pdfmake)
-        $vehicles = Mobil::whereIn('nomor_polisi', $plates)->get()->keyBy('nomor_polisi');
+        $vehicles = Mobil::whereRaw("UPPER(TRIM(nomor_polisi)) IN ({$platePlaceholders})", $normalizedPlates)
+            ->get()
+            ->keyBy(fn($m) => strtoupper(trim((string) $m->nomor_polisi)));
         $transactions = $query->get();
         $txByPlate = $transactions->groupBy(function ($t) {
-            return $t->mobil->nomor_polisi ?? '';
+            return strtoupper(trim((string) ($t->mobil->nomor_polisi ?? '')));
         });
 
         $groupedData = [];
@@ -251,8 +301,9 @@ class BatchExportController extends Controller
         $overallTax = 0;
 
         foreach ($plates as $nopol) {
-            $v = $vehicles->get($nopol);
-            $vTransactions = $txByPlate->get($nopol, collect());
+            $plateKey = strtoupper(trim($nopol));
+            $v = $vehicles->get($plateKey);
+            $vTransactions = $txByPlate->get($plateKey, collect());
 
             $txRows = [];
             $vTotalCost = 0;
