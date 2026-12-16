@@ -110,4 +110,58 @@ class Htransaksi extends Model
             ->get()
             ->keyBy('nomor_chassis');
     }
+
+    /**
+     * Summarize closed job counts, maintenance cost, and tax grouped by normalized nomor_polisi.
+     * Deduplicates by htransaksi.id per plate so duplicate mobil rows (different chassis formats,
+     * NBSP suffixes, or duplicate chassis entries) neither drop jobs nor double-count them.
+     */
+    public static function summarizeClosedByPlates(array $plates, ?string $startDate = null, ?string $endDate = null)
+    {
+        $normalizedPlates = array_values(array_unique(array_filter(array_map(
+            fn($p) => strtoupper(trim((string) $p)),
+            $plates
+        ))));
+
+        if (empty($normalizedPlates)) {
+            return collect();
+        }
+
+        $closedStates = ['done', '2binvoiced', 'close'];
+        $placeholders = implode(',', array_fill(0, count($normalizedPlates), '?'));
+
+        $distinctPairs = self::query()
+            ->from('htransaksi as h2')
+            ->join('mobil as m', 'h2.nomor_chassis', '=', 'm.nomor_chassis')
+            ->whereRaw("UPPER(TRIM(m.nomor_polisi)) IN ({$placeholders})", $normalizedPlates)
+            ->where(function ($q) use ($closedStates) {
+                $q->whereIn('h2.state', $closedStates)
+                  ->orWhereNull('h2.state')
+                  ->orWhere('h2.state', '');
+            })
+            ->where(function ($q) {
+                $q->where('h2.state', '!=', 'cancel')
+                  ->orWhereNull('h2.state');
+            });
+
+        if ($startDate && $endDate) {
+            $distinctPairs->whereBetween('h2.tanggal_job', [$startDate, $endDate]);
+        } elseif ($startDate) {
+            $distinctPairs->where('h2.tanggal_job', '>=', $startDate);
+        } elseif ($endDate) {
+            $distinctPairs->where('h2.tanggal_job', '<=', $endDate);
+        }
+
+        $distinctPairs->selectRaw('DISTINCT h2.id as h_id, UPPER(TRIM(m.nomor_polisi)) as plate_key');
+
+        return self::query()
+            ->from('htransaksi as h')
+            ->joinSub($distinctPairs, 'p', function ($join) {
+                $join->on('p.h_id', '=', 'h.id');
+            })
+            ->selectRaw('p.plate_key, COUNT(*) as tx_count, SUM(COALESCE(h.harga_total, 0)) as total_cost, SUM(COALESCE(h.harga_pajak, 0)) as total_tax')
+            ->groupBy('p.plate_key')
+            ->get()
+            ->keyBy('plate_key');
+    }
 }
