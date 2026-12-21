@@ -1230,9 +1230,11 @@ class OdooSyncService
     }
 
     /**
-     * Sync rental starts from Odoo to mobil table.
-     * - tanggal_start_sewa uses the earliest non-cancelled SO actual_start_rental linked to /OUT/ pickings (falls back to /OUT/ date).
-     * - km_start_sewa & rental_reference remain sourced from the latest /OUT/ movement.
+     * Sync rental starts from Odoo to mobil_rental_starts (per vehicle + customer) and mobil (vehicle-level fallback).
+     * - Per (vehicle, customer): km_start_sewa & rental_reference are strictly from the FIRST (earliest) non-cancelled /OUT/
+     *   for that customer (preserving 0 if the first /OUT/ has km = 0); tanggal_start_sewa uses that customer's earliest
+     *   non-cancelled SO actual_start_rental (falling back to that first /OUT/ date). Historical customers are preserved.
+     * - Vehicle-level fallback on mobil: earliest non-cancelled SO actual_start_rental & first /OUT/ KM.
      */
     public function syncRentalStarts($sourceType = 'Manual'): array
     {
@@ -1252,8 +1254,7 @@ class OdooSyncService
 
             $offset = 0;
             $limit = 2000;
-            $latestRentals = [];
-            $movesDescByLot = [];
+            $outMoves = [];
             $pickingIds = [];
 
             do {
@@ -1267,7 +1268,7 @@ class OdooSyncService
                     ]],
                     [
                         'fields' => ['id', 'reference', 'lot_id', 'date', 'latest_km', 'picking_id'],
-                        'order' => 'date desc',
+                        'order' => 'date asc, id asc',
                         'offset' => $offset,
                         'limit' => $limit
                     ]
@@ -1280,24 +1281,23 @@ class OdooSyncService
                 $records = $batch['result'] ?? [];
 
                 foreach ($records as $r) {
-                    $lotName = is_array($r['lot_id']) ? $r['lot_id'][1] : null;
+                    $lotName = is_array($r['lot_id']) ? ($r['lot_id'][1] ?? null) : null;
                     if (!$lotName) {
                         continue;
                     }
 
-                    $pickingId = is_array($r['picking_id'] ?? null) ? $r['picking_id'][0] : null;
+                    $pickingId = is_array($r['picking_id'] ?? null) ? ($r['picking_id'][0] ?? null) : null;
                     if ($pickingId) {
-                        $movesDescByLot[$lotName][] = $pickingId;
-                        $pickingIds[] = $pickingId;
+                        $pickingIds[$pickingId] = true;
                     }
 
-                    if (!isset($latestRentals[$lotName])) {
-                        $latestRentals[$lotName] = [
-                            'ref' => $r['reference'] ?? null,
-                            'date' => $this->convertOdooUtcToJakarta($r['date'] ?? null),
-                            'km' => $r['latest_km'] ?? null,
-                        ];
-                    }
+                    $outMoves[] = [
+                        'plate' => trim((string) $lotName),
+                        'ref' => is_string($r['reference'] ?? null) ? $r['reference'] : null,
+                        'date' => $this->convertOdooUtcToJakarta($r['date'] ?? null),
+                        'km' => is_numeric($r['latest_km'] ?? null) ? (int) $r['latest_km'] : null,
+                        'picking_id' => $pickingId,
+                    ];
                 }
 
                 if (count($records) < $limit) {
@@ -1307,59 +1307,196 @@ class OdooSyncService
                 $offset += $limit;
             } while (true);
 
-            // Resolve earliest non-cancelled SO actual_start_rental via /OUT/ pickings
-            $pickingMap = $this->odooBatchRead('stock.picking', $pickingIds, ['id', 'sale_id']);
+            $pickingMap = !empty($pickingIds)
+                ? $this->odooBatchRead('stock.picking', array_keys($pickingIds), ['id', 'partner_id', 'sale_id'])
+                : [];
+
             $saleIds = [];
             foreach ($pickingMap as $pick) {
                 if (!empty($pick['sale_id']) && is_array($pick['sale_id'])) {
-                    $saleIds[] = $pick['sale_id'][0];
+                    $saleIds[$pick['sale_id'][0]] = true;
                 }
             }
-            $saleOrderMap = $this->odooBatchRead('sale.order', $saleIds, ['id', 'actual_start_rental', 'state']);
+            $saleOrderMap = !empty($saleIds)
+                ? $this->odooBatchRead('sale.order', array_keys($saleIds), ['id', 'partner_id', 'actual_start_rental', 'state'])
+                : [];
 
-            foreach ($latestRentals as $lotName => &$rentalData) {
-                $lotPickingsAsc = array_reverse($movesDescByLot[$lotName] ?? []);
-                foreach ($lotPickingsAsc as $pid) {
-                    $pick = $pickingMap[$pid] ?? null;
-                    $saleId = ($pick && !empty($pick['sale_id']) && is_array($pick['sale_id'])) ? $pick['sale_id'][0] : null;
-                    $so = $saleId ? ($saleOrderMap[$saleId] ?? null) : null;
+            // Preload Customer lookup maps (same [KODE] -> nama_customer priority as repair sync)
+            $custByKode = [];
+            $custByNama = [];
+            foreach (\App\Models\Customer::select(['id', 'kode_customer', 'nama_customer'])->get() as $c) {
+                $k = mb_strtoupper(trim((string) $c->kode_customer));
+                if ($k !== '' && !isset($custByKode[$k])) {
+                    $custByKode[$k] = (int) $c->id;
+                }
+                $n = mb_strtolower(trim((string) $c->nama_customer));
+                if ($n !== '' && !isset($custByNama[$n])) {
+                    $custByNama[$n] = (int) $c->id;
+                }
+            }
 
-                    if ($so && ($so['state'] ?? '') !== 'cancel' && !empty($so['actual_start_rental'])) {
-                        $rentalData['date'] = $this->convertOdooUtcToJakarta($so['actual_start_rental']);
-                        break;
+            // Build per-(plate, customer) first /OUT/ map AND vehicle-level fallback map
+            $vehicleRentals = [];
+            $perCustomerRentals = [];
+
+            foreach ($outMoves as $move) {
+                $plateRaw = $move['plate'];
+                $cleanPlate = strtoupper((string) preg_replace('/\s+/', '', $plateRaw));
+                if ($cleanPlate === '') {
+                    continue;
+                }
+
+                $pick = $move['picking_id'] ? ($pickingMap[$move['picking_id']] ?? null) : null;
+                $saleId = ($pick && !empty($pick['sale_id']) && is_array($pick['sale_id'])) ? $pick['sale_id'][0] : null;
+                $so = $saleId ? ($saleOrderMap[$saleId] ?? null) : null;
+
+                // Skip /OUT/ movements belonging to cancelled Sale Orders
+                if ($so && ($so['state'] ?? '') === 'cancel') {
+                    continue;
+                }
+
+                $soStartDate = ($so && !empty($so['actual_start_rental']))
+                    ? $this->convertOdooUtcToJakarta($so['actual_start_rental'])
+                    : null;
+
+                // Vehicle-level fallback: strictly first non-cancelled /OUT/ KM + earliest non-cancelled SO start date
+                if (!isset($vehicleRentals[$cleanPlate])) {
+                    $vehicleRentals[$cleanPlate] = [
+                        'raw_plate' => $plateRaw,
+                        'ref' => $move['ref'],
+                        'date' => $soStartDate ?: $move['date'],
+                        'has_so_date' => $soStartDate !== null,
+                        'km' => $move['km'],
+                    ];
+                } elseif ($soStartDate !== null && (!$vehicleRentals[$cleanPlate]['has_so_date'] || $soStartDate < $vehicleRentals[$cleanPlate]['date'])) {
+                    $vehicleRentals[$cleanPlate]['date'] = $soStartDate;
+                    $vehicleRentals[$cleanPlate]['has_so_date'] = true;
+                }
+
+                // Resolve customer: prefer SO partner_id, fallback to picking partner_id
+                $partner = ($so && is_array($so['partner_id'] ?? null))
+                    ? $so['partner_id']
+                    : (($pick && is_array($pick['partner_id'] ?? null)) ? $pick['partner_id'] : null);
+
+                if (!$partner || empty($partner[0])) {
+                    continue;
+                }
+
+                $partnerOdooId = (int) $partner[0];
+                $partnerNameRaw = trim((string) ($partner[1] ?? ''));
+                $kodeCustomer = '';
+                $namaCustomer = $partnerNameRaw;
+
+                if (preg_match('/^\[(.*?)\]\s*(.*)$/', $partnerNameRaw, $matches)) {
+                    $kodeCustomer = trim($matches[1]);
+                    $namaCustomer = trim($matches[2]);
+                }
+
+                $matchedCustId = null;
+                if ($kodeCustomer !== '' && isset($custByKode[mb_strtoupper($kodeCustomer)])) {
+                    $matchedCustId = $custByKode[mb_strtoupper($kodeCustomer)];
+                } elseif ($namaCustomer !== '' && isset($custByNama[mb_strtolower($namaCustomer)])) {
+                    $matchedCustId = $custByNama[mb_strtolower($namaCustomer)];
+                } elseif (isset($custByKode['O-' . $partnerOdooId])) {
+                    $matchedCustId = $custByKode['O-' . $partnerOdooId];
+                }
+
+                $customerKey = $matchedCustId !== null ? ('C:' . $matchedCustId) : ('O:' . $partnerOdooId);
+                $pairKey = $cleanPlate . '|' . $customerKey;
+
+                // Strictly keep the FIRST (earliest) /OUT/ KM & reference for this (vehicle, customer), keeping 0 as-is
+                if (!isset($perCustomerRentals[$pairKey])) {
+                    $perCustomerRentals[$pairKey] = [
+                        'nomor_polisi' => $cleanPlate,
+                        'customer_key' => $customerKey,
+                        'id_customer' => $matchedCustId,
+                        'kode_customer' => $kodeCustomer !== '' ? mb_substr($kodeCustomer, 0, 100, 'UTF-8') : ('O-' . $partnerOdooId),
+                        'nama_customer' => $namaCustomer !== '' ? mb_substr($namaCustomer, 0, 255, 'UTF-8') : null,
+                        'tanggal_start_sewa' => $soStartDate ?: $move['date'],
+                        'has_so_date' => $soStartDate !== null,
+                        'km_start_sewa' => $move['km'],
+                        'rental_reference' => $move['ref'],
+                        'first_out_date' => $move['date'],
+                    ];
+                } elseif ($soStartDate !== null && (!$perCustomerRentals[$pairKey]['has_so_date'] || $soStartDate < $perCustomerRentals[$pairKey]['tanggal_start_sewa'])) {
+                    $perCustomerRentals[$pairKey]['tanggal_start_sewa'] = $soStartDate;
+                    $perCustomerRentals[$pairKey]['has_so_date'] = true;
+                }
+            }
+
+            // Build plate -> chassis & plate -> mobil IDs lookups in a single query (avoids 4,400+ full-table scans)
+            $plateToChassis = [];
+            $plateToMobilIds = [];
+            foreach (Mobil::select(['id', 'nomor_polisi', 'nopol', 'nomor_chassis'])->get() as $m) {
+                $ch = trim((string) $m->nomor_chassis);
+                foreach ([$m->nomor_polisi, $m->nopol] as $pVal) {
+                    $cp = strtoupper((string) preg_replace('/\s+/', '', (string) $pVal));
+                    if ($cp === '') {
+                        continue;
+                    }
+                    $plateToMobilIds[$cp][$m->id] = $m->id;
+                    if ($ch !== '' && !isset($plateToChassis[$cp])) {
+                        $plateToChassis[$cp] = $ch;
                     }
                 }
             }
-            unset($rentalData);
 
-            // Batch update Mobil records
             $updatedCount = 0;
-            DB::beginTransaction();
-            foreach ($latestRentals as $plate => $data) {
-                $cleanPlate = preg_replace('/\s+/', '', $plate);
-                $mobils = Mobil::where('nomor_polisi', $plate)
-                    ->orWhere('nopol', $plate)
-                    ->orWhereRaw("REPLACE(nomor_polisi, ' ', '') = ?", [$cleanPlate])
-                    ->get();
+            $customerPairsSynced = 0;
+            $now = now();
 
-                foreach ($mobils as $m) {
-                    $m->update([
-                        'tanggal_start_sewa' => $data['date'],
-                        'km_start_sewa' => $data['km'],
-                        'rental_reference' => $data['ref'],
-                    ]);
-                    $updatedCount++;
+            DB::beginTransaction();
+            foreach ($vehicleRentals as $cleanPlate => $data) {
+                $ids = array_values($plateToMobilIds[$cleanPlate] ?? []);
+                if (empty($ids)) {
+                    continue;
                 }
+                Mobil::whereIn('id', $ids)->update([
+                    'tanggal_start_sewa' => $data['date'],
+                    'km_start_sewa' => $data['km'],
+                    'rental_reference' => $data['ref'],
+                ]);
+                $updatedCount += count($ids);
+            }
+
+            if (\Illuminate\Support\Facades\Schema::hasTable('mobil_rental_starts') && !empty($perCustomerRentals)) {
+                $upsertRows = [];
+                foreach ($perCustomerRentals as $pair) {
+                    $upsertRows[] = [
+                        'nomor_polisi' => $pair['nomor_polisi'],
+                        'nomor_chassis' => $plateToChassis[$pair['nomor_polisi']] ?? null,
+                        'customer_key' => $pair['customer_key'],
+                        'id_customer' => $pair['id_customer'],
+                        'kode_customer' => $pair['kode_customer'],
+                        'nama_customer' => $pair['nama_customer'],
+                        'tanggal_start_sewa' => $pair['tanggal_start_sewa'],
+                        'km_start_sewa' => $pair['km_start_sewa'],
+                        'rental_reference' => $pair['rental_reference'],
+                        'first_out_date' => $pair['first_out_date'],
+                        'created_at' => $now,
+                        'updated_at' => $now,
+                    ];
+                }
+
+                foreach (array_chunk($upsertRows, 500) as $chunk) {
+                    \App\Models\MobilRentalStart::upsert(
+                        $chunk,
+                        ['nomor_polisi', 'customer_key'],
+                        ['nomor_chassis', 'id_customer', 'kode_customer', 'nama_customer', 'tanggal_start_sewa', 'km_start_sewa', 'rental_reference', 'first_out_date', 'updated_at']
+                    );
+                }
+                $customerPairsSynced = count($upsertRows);
             }
             DB::commit();
 
-            $this->logHistory($sourceType, 'Success', $updatedCount, "Synced rental starts for {$updatedCount} vehicle records (" . count($latestRentals) . " unique plates).");
+            $this->logHistory($sourceType, 'Success', $updatedCount, "Synced rental starts for {$updatedCount} vehicle records (" . count($vehicleRentals) . " unique plates, {$customerPairsSynced} per-customer rental starts).");
 
             return [
                 'success' => true,
-                'message' => "Successfully synced rental starts for {$updatedCount} vehicles.",
-                'total_unique_plates' => count($latestRentals),
-                'updated_vehicles' => $updatedCount
+                'message' => "Successfully synced rental starts for {$updatedCount} vehicles ({$customerPairsSynced} customer-vehicle pairs).",
+                'total_unique_plates' => count($vehicleRentals),
+                'updated_vehicles' => $updatedCount,
+                'customer_pairs_synced' => $customerPairsSynced,
             ];
         } catch (\Exception $e) {
             DB::rollBack();

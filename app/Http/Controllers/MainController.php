@@ -6,6 +6,8 @@ use App\Models\Customer;
 use Illuminate\Http\Request;
 use App\Models\Htransaksi;
 use App\Models\Mobil;
+use App\Models\MobilRentalStart;
+use Illuminate\Support\Facades\Schema;
 
 class MainController extends Controller
 {
@@ -51,20 +53,68 @@ class MainController extends Controller
         }
 
         if ($hasFilters) {
+            $selectedCustomer = null;
             $customerID = null;
             if ($request->filled('nama_customer')) {
-                $customerID = Customer::where('kode_customer', $request->nama_customer)->value('id');
+                $selectedCustomer = Customer::where('kode_customer', $request->nama_customer)->first();
+                $customerID = $selectedCustomer?->id;
             }
 
             // Extract distinct vehicle IDs
             $vehicleIds = $htransaksiQuery->select('nomor_chassis')->distinct()->pluck('nomor_chassis');
             
             // Fetch the vehicles matching those IDs with maintenance summary data
-            $vehicleResults = Mobil::whereIn('nomor_chassis', $vehicleIds)
+            $vehicles = Mobil::whereIn('nomor_chassis', $vehicleIds)
                 ->get()
                 ->unique('nomor_chassis')
-                ->values()
-                ->map(function ($vehicle) use ($request, $customerID) {
+                ->values();
+
+            // Load per-customer first /OUT/ rental starts when a customer filter is active
+            $perCustomerStartsByPlate = [];
+            $perCustomerStartsByChassis = [];
+            if ($selectedCustomer && Schema::hasTable('mobil_rental_starts') && $vehicles->isNotEmpty()) {
+                $plates = $vehicles->map(fn ($v) => strtoupper((string) preg_replace('/\s+/', '', (string) ($v->nomor_polisi ?: $v->nopol))))
+                    ->filter()->unique()->values()->all();
+                $chassisArr = $vehicles->pluck('nomor_chassis')->filter()->unique()->values()->all();
+                $custKode = trim((string) $selectedCustomer->kode_customer);
+                $custNama = mb_strtolower(trim((string) $selectedCustomer->nama_customer));
+
+                $rsRows = MobilRentalStart::query()
+                    ->where(function ($q) use ($plates, $chassisArr) {
+                        if (!empty($plates)) {
+                            $q->whereIn('nomor_polisi', $plates);
+                        }
+                        if (!empty($chassisArr)) {
+                            $q->orWhereIn('nomor_chassis', $chassisArr);
+                        }
+                    })
+                    ->where(function ($q) use ($customerID, $custKode, $custNama) {
+                        $q->where('id_customer', $customerID);
+                        if ($custKode !== '') {
+                            $q->orWhere('kode_customer', $custKode);
+                        }
+                        if ($custNama !== '') {
+                            $q->orWhereRaw('LOWER(TRIM(nama_customer)) = ?', [$custNama]);
+                        }
+                    })
+                    ->orderByRaw('CASE WHEN id_customer = ? THEN 0 ELSE 1 END', [$customerID])
+                    ->orderBy('first_out_date', 'asc')
+                    ->get();
+
+                foreach ($rsRows as $rs) {
+                    $pKey = strtoupper((string) preg_replace('/\s+/', '', (string) $rs->nomor_polisi));
+                    if ($pKey !== '' && !isset($perCustomerStartsByPlate[$pKey])) {
+                        $perCustomerStartsByPlate[$pKey] = $rs;
+                    }
+                    $cKey = trim((string) $rs->nomor_chassis);
+                    if ($cKey !== '' && !isset($perCustomerStartsByChassis[$cKey])) {
+                        $perCustomerStartsByChassis[$cKey] = $rs;
+                    }
+                }
+            }
+
+            $vehicleResults = $vehicles
+                ->map(function ($vehicle) use ($request, $customerID, $perCustomerStartsByPlate, $perCustomerStartsByChassis) {
                     $baseQuery = Htransaksi::where('nomor_chassis', $vehicle->nomor_chassis)
                         ->where(function($q) {
                             $q->where('state', '!=', 'cancel')
@@ -111,6 +161,16 @@ class MainController extends Controller
                     $vehicle->last_job_date = $lastJob ? $lastJob->tanggal_job : '-';
                     $vehicle->last_job_km = $lastJob ? $lastJob->posisi_km : '-';
                     $vehicle->total_cost = $totalCost ?? 0;
+
+                    if ($customerID) {
+                        $plateKey = strtoupper((string) preg_replace('/\s+/', '', (string) ($vehicle->nomor_polisi ?: $vehicle->nopol)));
+                        $rs = $perCustomerStartsByPlate[$plateKey] ?? $perCustomerStartsByChassis[$vehicle->nomor_chassis] ?? null;
+                        if ($rs) {
+                            $vehicle->tanggal_start_sewa = $rs->tanggal_start_sewa;
+                            $vehicle->km_start_sewa = $rs->km_start_sewa;
+                            $vehicle->rental_reference = $rs->rental_reference;
+                        }
+                    }
 
                     if ($customerID) {
                         $statuses = (clone $baseQuery)->whereNotNull('unit_status')->distinct()->pluck('unit_status')->toArray();
