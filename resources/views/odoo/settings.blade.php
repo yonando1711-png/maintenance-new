@@ -28,6 +28,13 @@
             </div>
             @endif
 
+            @if(session('error'))
+            <div class="mb-6 p-4 rounded-xl bg-rose-50 dark:bg-rose-900/30 text-rose-800 dark:text-rose-400 border border-rose-200 dark:border-rose-800 flex items-start gap-3">
+                <svg class="w-5 h-5 flex-shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>
+                <div>{{ session('error') }}</div>
+            </div>
+            @endif
+
             <div class="grid grid-cols-1 lg:grid-cols-3 gap-8">
                 <div class="lg:col-span-2">
                     <form action="{{ route('maintenance.odoo.settings.store') }}" method="POST" id="odooConfigForm" class="space-y-5">
@@ -66,9 +73,13 @@
                                 <svg x-show="isSyncing && isForceSyncing" class="animate-spin h-4 w-4" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg>
                                 <span x-text="isSyncing && isForceSyncing ? 'Syncing...' : 'Force Full Sync'">Force Full Sync</span>
                             </button>
-                            <button type="button" @click="syncRentalStarts" :disabled="isSyncing || isSyncingRental" class="px-5 py-2.5 bg-emerald-600 text-white border border-emerald-700 rounded-xl font-medium hover:bg-emerald-700 transition-all disabled:opacity-50 disabled:cursor-not-allowed shadow-sm shadow-emerald-200 dark:shadow-none flex items-center gap-2" title="Sync vehicle rental start dates and KM from Odoo">
+                            <button type="button" @click="syncRentalStarts" :disabled="isSyncing || isSyncingRental || isSyncingTireBattery" class="px-5 py-2.5 bg-emerald-600 text-white border border-emerald-700 rounded-xl font-medium hover:bg-emerald-700 transition-all disabled:opacity-50 disabled:cursor-not-allowed shadow-sm shadow-emerald-200 dark:shadow-none flex items-center gap-2" title="Sync vehicle rental start dates and KM from Odoo">
                                 <svg x-show="isSyncingRental" class="animate-spin h-4 w-4" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg>
                                 <span x-text="isSyncingRental ? 'Syncing Rentals...' : 'Sync Rental Starts'">Sync Rental Starts</span>
+                            </button>
+                            <button type="button" @click="syncTireBattery" :disabled="isSyncing || isSyncingRental || isSyncingTireBattery" class="px-5 py-2.5 bg-cyan-600 text-white border border-cyan-700 rounded-xl font-medium hover:bg-cyan-700 transition-all disabled:opacity-50 disabled:cursor-not-allowed shadow-sm shadow-cyan-200 dark:shadow-none flex items-center gap-2" title="Sync Historical Ban & Historical Aki from Odoo (>= 2025-05-01)">
+                                <svg x-show="isSyncingTireBattery" class="animate-spin h-4 w-4" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg>
+                                <span x-text="isSyncingTireBattery ? 'Syncing Ban & Aki...' : 'Sync Ban & Aki'">Sync Ban & Aki</span>
                             </button>
                         </div>
 
@@ -100,6 +111,27 @@
                             </div>
                         </div>
                     </form>
+
+                    <!-- Legacy Rentcar Ban & Aki One-Time SQL Importer -->
+                    <div class="mt-8 p-5 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700">
+                        <h3 class="text-sm font-bold text-slate-800 dark:text-slate-200 uppercase tracking-wider mb-1">
+                            Import Legacy Rentcar — History Ban &amp; Aki (<code class="font-mono text-xs">history_ban.sql</code>)
+                        </h3>
+                        <p class="text-xs text-slate-500 dark:text-slate-400 mb-4">
+                            Aman &amp; 100% terisolasi: hanya membaca baris <code class="font-mono">INSERT INTO history_ban</code> dengan tanggal <strong>&lt; 2025-05-01</strong> ke tabel <code class="font-mono">tire_battery_histories</code> (tidak mengeksekusi raw SQL, tidak menyentuh tabel lain maupun data Odoo &ge; 2025-05-01).
+                        </p>
+                        <form action="{{ route('maintenance.odoo.import_legacy_ban_aki') }}" method="POST" enctype="multipart/form-data"
+                              onsubmit="return confirm('Impor data Legacy History Ban & Aki (< 2025-05-01) dari file SQL ini?');"
+                              class="flex flex-col sm:flex-row items-start sm:items-center gap-3">
+                            @csrf
+                            <input type="file" name="legacy_sql_file" accept=".sql,.gz,.sql.gz" required
+                                   class="block w-full sm:flex-1 text-xs text-slate-600 dark:text-slate-300 file:mr-3 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-semibold file:bg-indigo-50 file:text-indigo-700 hover:file:bg-indigo-100 dark:file:bg-indigo-900/40 dark:file:text-indigo-300">
+                            <button type="submit"
+                                    class="px-5 py-2.5 bg-slate-900 dark:bg-indigo-600 text-white rounded-xl text-xs font-semibold hover:bg-slate-800 dark:hover:bg-indigo-700 transition-colors shadow-sm whitespace-nowrap">
+                                Import Legacy SQL
+                            </button>
+                        </form>
+                    </div>
                 </div>
 
                 <div class="lg:col-span-1">
@@ -226,6 +258,7 @@
             isSyncing: false,
             isForceSyncing: false,
             isSyncingRental: false,
+            isSyncingTireBattery: false,
             syncResult: null,
             
             // Progress Bar Data
@@ -267,6 +300,21 @@
                 });
             },
             
+            extractAjaxError(err) {
+                if (!err) return 'Unknown error.';
+                if (err.responseJSON && err.responseJSON.message) {
+                    return err.responseJSON.message;
+                }
+                if (typeof err.status === 'number' && err.status > 0) {
+                    if (err.status === 419) return 'Session/CSRF expired (HTTP 419). Silakan refresh halaman (F5) lalu coba lagi.';
+                    if (err.status === 524) return 'Cloudflare timeout (HTTP 524) — batch terlalu lama.';
+                    if (err.status === 409) return 'Sinkronisasi lain sedang berjalan (HTTP 409). Mohon tunggu sebentar lalu coba lagi.';
+                    return `HTTP ${err.status}${err.statusText ? ' ' + err.statusText : ''}`;
+                }
+                if (err.message) return err.message;
+                return 'Koneksi terputus atau server tidak merespons.';
+            },
+
             async performOdooSync(isFullSync = false) {
                 this.isSyncing = true;
                 if (isFullSync) this.isForceSyncing = true;
@@ -274,19 +322,27 @@
                 this.processedItems = 0;
                 this.progressPercent = 0;
                 this.syncStatusMessage = 'Calculating records in Odoo...';
-                
+
+                const syncToken = 'manual_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+                let lockAcquired = false;
+
                 try {
-                    // Step 1: Get total counts
+                    // Step 1: Get total counts (RO + Bills + Vehicles) without mutating last_sync
                     const countResponse = await $.ajax({
                         url: "{{ route('maintenance.odoo.sync_counts', [], false) }}",
                         type: "GET",
-                        data: { isFullSync: isFullSync ? 1 : 0 }
+                        data: {
+                            isFullSync: isFullSync ? 1 : 0,
+                            sync_token: syncToken
+                        }
                     });
-                    
-                    if (!countResponse.success) throw new Error('Failed to fetch Odoo record counts.');
-                    
-                    this.totalItems = countResponse.total || 1; // avoid divide by zero
-                    if (this.totalItems === 0) {
+
+                    if (!countResponse.success) {
+                        throw new Error(countResponse.message || 'Failed to fetch Odoo record counts.');
+                    }
+
+                    const roAndBills = (countResponse.ro_count || 0) + (countResponse.bill_count || 0);
+                    if (!isFullSync && roAndBills === 0) {
                         this.progressPercent = 100;
                         this.syncStatusMessage = 'Nothing to sync.';
                         this.syncResult = { success: true, message: 'Your data is already up to date.', items: 0 };
@@ -295,42 +351,78 @@
                         return;
                     }
 
-                    // Step 2: Start recursive batch syncing
-                    await this.syncBatch(isFullSync, 0, 'all', 0);
-                    
+                    this.totalItems = Math.max(countResponse.total || roAndBills || 1, 1);
+                    const syncStartedAt = countResponse.sync_started_at || '';
+
+                    // Step 2: Start Cloudflare-safe phased batch syncing (ro -> move -> vehicles -> rental_starts)
+                    lockAcquired = true;
+                    await this.syncBatch(isFullSync, 0, 'ro', 0, syncToken, syncStartedAt);
+
                 } catch (err) {
                     console.error('Sync Error:', err);
-                    this.syncResult = { success: false, message: 'Sync failed: ' + err.message };
+                    const msg = this.extractAjaxError(err);
+                    this.syncResult = { success: false, message: 'Sync failed: ' + msg };
                     this.isSyncing = false;
                     this.isForceSyncing = false;
+
+                    if (lockAcquired) {
+                        $.ajax({
+                            url: "{{ route('maintenance.odoo.sync_now', [], false) }}",
+                            type: "POST",
+                            data: { _token: "{{ csrf_token() }}", phase: 'abort', sync_token: syncToken }
+                        });
+                    }
                 }
             },
 
-            async syncBatch(isFullSync, offset, phase, itemsSoFar) {
-                this.syncStatusMessage = `Processing ${phase === 'ro' ? 'Job Orders' : (phase === 'move' ? 'Bills' : 'records')}...`;
-                
-                const response = await $.ajax({
-                    url: "{{ route('maintenance.odoo.sync_now', [], false) }}",
-                    type: "POST",
-                    data: {
-                        _token: "{{ csrf_token() }}",
-                        isFullSync: isFullSync ? 1 : 0,
-                        offset: offset,
-                        phase: phase
+            async syncBatch(isFullSync, offset, phase, itemsSoFar, syncToken, syncStartedAt, attempt = 1) {
+                const phaseLabels = {
+                    ro: 'Processing Job Orders',
+                    move: 'Processing Vendor Bills',
+                    vehicles: 'Syncing Vehicles (Stock Lot)',
+                    rental_starts: 'Syncing Rental Starts & KM'
+                };
+                const baseLabel = phaseLabels[phase] || 'Processing records';
+                this.syncStatusMessage = attempt > 1
+                    ? `${baseLabel}... (retrying attempt ${attempt}/3)`
+                    : `${baseLabel}...`;
+
+                let response;
+                try {
+                    response = await $.ajax({
+                        url: "{{ route('maintenance.odoo.sync_now', [], false) }}",
+                        type: "POST",
+                        data: {
+                            _token: "{{ csrf_token() }}",
+                            isFullSync: isFullSync ? 1 : 0,
+                            offset: offset,
+                            phase: phase,
+                            sync_token: syncToken,
+                            sync_started_at: syncStartedAt
+                        }
+                    });
+                } catch (err) {
+                    const status = err && typeof err.status === 'number' ? err.status : 0;
+                    const isTransient = status === 0 || status === 502 || status === 503 || status === 504 || status === 524;
+                    if (isTransient && attempt < 3) {
+                        this.syncStatusMessage = `${baseLabel} timed out (${status || 'network'}), retrying in 3s (${attempt}/3)...`;
+                        await new Promise(resolve => setTimeout(resolve, 3000));
+                        return this.syncBatch(isFullSync, offset, phase, itemsSoFar, syncToken, syncStartedAt, attempt + 1);
                     }
-                });
+                    throw err;
+                }
 
-                if (!response.success) throw new Error(response.message);
+                if (!response.success) {
+                    throw new Error(response.message || 'Batch sync failed.');
+                }
 
-                const newlyProcessed = itemsSoFar + response.items;
+                const newlyProcessed = itemsSoFar + (response.items || 0);
                 this.processedItems = newlyProcessed;
                 this.progressPercent = Math.min(Math.round((newlyProcessed / this.totalItems) * 100), 99);
 
                 if (response.hasMore) {
-                    // Continue to next batch
-                    await this.syncBatch(isFullSync, response.nextOffset, response.phase, newlyProcessed);
+                    await this.syncBatch(isFullSync, response.nextOffset, response.phase, newlyProcessed, syncToken, syncStartedAt, 1);
                 } else {
-                    // All done!
                     this.progressPercent = 100;
                     this.syncStatusMessage = 'Sync completed successfully!';
                     this.syncResult = { success: true, message: 'Synchronization finished successfully.', items: newlyProcessed };
@@ -383,6 +475,36 @@
                     });
                 } finally {
                     this.isSyncingRental = false;
+                }
+            },
+
+            async syncTireBattery() {
+                this.isSyncingTireBattery = true;
+                try {
+                    const response = await $.ajax({
+                        url: "{{ route('maintenance.odoo.sync_tire_battery', [], false) }}",
+                        type: "POST",
+                        data: {
+                            _token: "{{ csrf_token() }}"
+                        }
+                    });
+                    if (!response.success) throw new Error(response.message);
+                    Swal.fire({
+                        title: 'Success!',
+                        text: response.message || 'History Ban & Aki synced from Odoo!',
+                        icon: 'success',
+                        confirmButtonColor: '#0891b2'
+                    });
+                } catch (err) {
+                    const msg = err?.responseJSON?.message || err.message || 'Failed to sync History Ban & Aki';
+                    Swal.fire({
+                        title: 'Sync Failed',
+                        text: msg,
+                        icon: 'error',
+                        confirmButtonColor: '#e11d48'
+                    });
+                } finally {
+                    this.isSyncingTireBattery = false;
                 }
             }
 

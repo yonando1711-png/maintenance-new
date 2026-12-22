@@ -16,6 +16,7 @@ class MobilRentalStart extends Model
         'kode_customer',
         'nama_customer',
         'tanggal_start_sewa',
+        'tanggal_end_sewa',
         'km_start_sewa',
         'rental_reference',
         'first_out_date',

@@ -88,31 +88,140 @@ class OdooSettingController extends Controller
 
     public function syncNow(Request $request)
     {
-        set_time_limit(0); 
-        
+        set_time_limit(0);
+
+        $syncToken = trim((string) $request->input('sync_token', ''));
+        if ($syncToken === '') {
+            $syncToken = 'manual_' . ($request->user()?->id ?? 'guest');
+        }
+        $syncToken = mb_substr($syncToken, 0, 64, 'UTF-8');
+
+        $phase = (string) $request->input('phase', 'ro');
+        if ($phase === 'abort') {
+            OdooSyncService::releaseSyncLock($syncToken);
+            return response()->json(['success' => true, 'message' => 'Sync lock released.']);
+        }
+
+        if (!OdooSyncService::acquireSyncLock($syncToken, 180)) {
+            return response()->json([
+                'success' => false,
+                'locked' => true,
+                'message' => 'Sinkronisasi lain sedang berjalan (scheduler atau tab lain). Mohon tunggu 1-2 menit lalu coba lagi.',
+            ], 409);
+        }
+
         try {
-            $isFullSync = $request->get('isFullSync') == '1';
-            $offset = (int) $request->get('offset', 0);
-            $phase = $request->get('phase', 'all');
-            
-            if ($isFullSync && $offset === 0 && $phase === 'all') {
-                $setting = \App\Models\OdooSetting::first();
-                if ($setting) {
-                    $setting->update(['last_sync' => null]);
+            $isFullSync = $request->input('isFullSync') == '1';
+            $offset = max(0, (int) $request->input('offset', 0));
+            $syncStartedAt = trim((string) $request->input('sync_started_at', ''));
+            $service = new OdooSyncService();
+
+            // Cloudflare-safe phased execution: ROs (200/batch) -> Bills (200/batch) -> Vehicles (500/batch) -> Rental Starts
+            if ($phase === 'ro' || $phase === 'all') {
+                $result = $service->sync('Manual', null, $isFullSync, 'ro', $offset, 200, false);
+                if (empty($result['success'])) {
+                    return response()->json($result, 500);
                 }
+
+                if (!empty($result['hasMore'])) {
+                    return response()->json([
+                        'success' => true,
+                        'message' => $result['message'] ?? 'Job Orders batch synced.',
+                        'items' => (int) ($result['items'] ?? 0),
+                        'hasMore' => true,
+                        'nextOffset' => (int) ($result['nextOffset'] ?? ($offset + 200)),
+                        'phase' => 'ro',
+                    ]);
+                }
+
+                return response()->json([
+                    'success' => true,
+                    'message' => $result['message'] ?? 'Job Orders complete. Moving to Vendor Bills...',
+                    'items' => (int) ($result['items'] ?? 0),
+                    'hasMore' => true,
+                    'nextOffset' => 0,
+                    'phase' => 'move',
+                ]);
             }
 
-            $service = new OdooSyncService();
-            $result  = $service->sync('Manual', null, $isFullSync, $phase, $offset, 500);
-            
-            return response()->json([
-                'success' => $result['success'],
-                'message' => $result['message'],
-                'items'   => $result['items'] ?? 0,
-                'hasMore' => $result['hasMore'] ?? false,
-                'nextOffset' => $result['nextOffset'] ?? 0,
-                'phase' => $result['phase'] ?? $phase
-            ]);
+            if ($phase === 'move') {
+                $result = $service->sync('Manual', null, $isFullSync, 'move', $offset, 200, false);
+                if (empty($result['success'])) {
+                    return response()->json($result, 500);
+                }
+
+                if (!empty($result['hasMore'])) {
+                    return response()->json([
+                        'success' => true,
+                        'message' => $result['message'] ?? 'Vendor Bills batch synced.',
+                        'items' => (int) ($result['items'] ?? 0),
+                        'hasMore' => true,
+                        'nextOffset' => (int) ($result['nextOffset'] ?? ($offset + 200)),
+                        'phase' => 'move',
+                    ]);
+                }
+
+                return response()->json([
+                    'success' => true,
+                    'message' => $result['message'] ?? 'Vendor Bills complete. Syncing Vehicles...',
+                    'items' => (int) ($result['items'] ?? 0),
+                    'hasMore' => true,
+                    'nextOffset' => 0,
+                    'phase' => 'vehicles',
+                ]);
+            }
+
+            if ($phase === 'vehicles') {
+                $result = $service->syncVehicles('Manual', $offset, 500);
+                if (empty($result['success'])) {
+                    return response()->json($result, 500);
+                }
+
+                if (!empty($result['hasMore'])) {
+                    return response()->json([
+                        'success' => true,
+                        'message' => $result['message'] ?? 'Vehicles batch synced.',
+                        'items' => (int) ($result['items'] ?? 0),
+                        'hasMore' => true,
+                        'nextOffset' => (int) ($result['nextOffset'] ?? ($offset + 500)),
+                        'phase' => 'vehicles',
+                    ]);
+                }
+
+                return response()->json([
+                    'success' => true,
+                    'message' => $result['message'] ?? 'Vehicles complete. Syncing Rental Starts & KM...',
+                    'items' => (int) ($result['items'] ?? 0),
+                    'hasMore' => true,
+                    'nextOffset' => 0,
+                    'phase' => 'rental_starts',
+                ]);
+            }
+
+            if ($phase === 'rental_starts') {
+                $result = $service->syncRentalStarts('Manual');
+                if (empty($result['success'])) {
+                    return response()->json($result, 500);
+                }
+
+                $setting = OdooSetting::first();
+                if ($setting) {
+                    $setting->update(['last_sync' => $syncStartedAt !== '' ? $syncStartedAt : now()]);
+                }
+                OdooSyncService::releaseSyncLock($syncToken);
+
+                return response()->json([
+                    'success' => true,
+                    'message' => $result['message'] ?? 'Synchronization finished successfully.',
+                    'items' => 0,
+                    'hasMore' => false,
+                    'nextOffset' => 0,
+                    'phase' => 'done',
+                ]);
+            }
+
+            OdooSyncService::releaseSyncLock($syncToken);
+            return response()->json(['success' => false, 'message' => "Invalid sync phase: {$phase}"], 422);
         } catch (\Throwable $e) {
             return response()->json([
                 'success' => false,
@@ -123,25 +232,20 @@ class OdooSettingController extends Controller
 
     public function getSyncCounts(Request $request)
     {
-        $isFullSync = $request->get('isFullSync') == '1';
-        
-        if ($isFullSync) {
-            // Temporarily ignore last_sync for count
-            $setting = \App\Models\OdooSetting::first();
-            $originalLastSync = $setting->last_sync;
-            $setting->update(['last_sync' => null]);
-            
-            $service = new OdooSyncService();
-            $stats = $service->getSyncStats();
-            
-            // Restore last_sync (it will be nullified again when sync actually starts)
-            $setting->update(['last_sync' => $originalLastSync]);
-        } else {
-            $service = new OdooSyncService();
-            $stats = $service->getSyncStats();
+        $syncToken = trim((string) $request->input('sync_token', ''));
+        if (OdooSyncService::isSyncLockedByOther($syncToken !== '' ? $syncToken : null)) {
+            return response()->json([
+                'success' => false,
+                'locked' => true,
+                'message' => 'Sinkronisasi lain sedang berjalan (scheduler atau tab lain). Mohon tunggu 1-2 menit lalu coba lagi.',
+            ], 409);
         }
 
-        return response()->json($stats);
+        $isFullSync = $request->get('isFullSync') == '1';
+        $service = new OdooSyncService();
+        $stats = $service->getSyncStats(null, $isFullSync);
+
+        return response()->json($stats, !empty($stats['success']) ? 200 : 500);
     }
 
 
@@ -168,6 +272,60 @@ class OdooSettingController extends Controller
                 'success' => false,
                 'message' => 'Sync error: ' . $e->getMessage(),
             ], 500);
+        }
+    }
+
+    public function syncTireBatteryNow()
+    {
+        set_time_limit(0);
+        try {
+            $service = new \App\Services\OdooSyncService();
+            $result = $service->syncTireBatteryHistory('Manual UI');
+            return response()->json($result, !empty($result['success']) ? 200 : 500);
+        } catch (\Throwable $e) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Sync error: ' . $e->getMessage(),
+            ], 500);
+        }
+    }
+
+    public function importLegacyTireBattery(Request $request)
+    {
+        set_time_limit(0);
+
+        $request->validate([
+            'legacy_sql_file' => 'required|file|max:51200',
+        ]);
+
+        $file = $request->file('legacy_sql_file');
+        $originalName = basename($file->getClientOriginalName());
+        $lower = strtolower($originalName);
+
+        if (!str_ends_with($lower, '.sql') && !str_ends_with($lower, '.sql.gz')) {
+            return redirect()->back()->with('error', "Format file tidak didukung: {$originalName}. Harap unggah file .sql atau .sql.gz (history_ban.sql).");
+        }
+
+        $tempDir = storage_path('app/temp');
+        if (!is_dir($tempDir)) {
+            mkdir($tempDir, 0755, true);
+        }
+
+        $safeName = uniqid('legacy_ban_aki_') . '_' . preg_replace('/[^A-Za-z0-9._-]/', '_', $originalName);
+        $tempPath = $tempDir . DIRECTORY_SEPARATOR . $safeName;
+        $file->move($tempDir, $safeName);
+
+        try {
+            $importer = new \App\Services\LegacyTireBatteryImportService();
+            $res = $importer->importFromSqlFile($tempPath);
+
+            return redirect()->back()->with('success', $res['message']);
+        } catch (\Throwable $e) {
+            return redirect()->back()->with('error', 'Import Legacy Ban & Aki gagal: ' . $e->getMessage());
+        } finally {
+            if (file_exists($tempPath)) {
+                @unlink($tempPath);
+            }
         }
     }
 }
