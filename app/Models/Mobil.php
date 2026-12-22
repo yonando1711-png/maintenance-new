@@ -30,6 +30,8 @@ class Mobil extends Model
         'last_km_update_date',
         'rental_reference',
         'latest_customer',
+        'latest_sales_team',
+        'lokasi_pemakaian',
         'latest_start_sewa',
         'latest_end_sewa',
         'latest_km_start_sewa',

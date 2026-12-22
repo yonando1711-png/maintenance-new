@@ -46,6 +46,8 @@ class BatchSvcVehicleProfileExport implements FromCollection, WithHeadings, Shou
             'Tahun Mobil',
             'Tanggal Penyerahan Mobil',
             'Customer Latest',
+            'Sales Team',
+            'Lokasi Pemakaian',
             'Tgl Start Sewa (Actual Start Rental)',
             'Tgl End Sewa (Actual End Rental)',
             'KM Start Sewa (Latest Customer)',
@@ -86,6 +88,8 @@ class BatchSvcVehicleProfileExport implements FromCollection, WithHeadings, Shou
                 $this->sanitizeCell((string) ($r['tahun_mobil'] ?? '-')),
                 $this->sanitizeCell((string) ($r['tanggal_penyerahan_display'] ?? '-')),
                 $this->sanitizeCell((string) ($r['customer_latest'] ?? '-')),
+                $this->sanitizeCell((string) ($r['sales_team'] ?? '-')),
+                $this->sanitizeCell((string) ($r['lokasi_pemakaian'] ?? '-')),
                 $this->sanitizeCell((string) ($r['tgl_start_sewa_display'] ?? '-')),
                 $this->sanitizeCell((string) ($r['tgl_end_sewa_display'] ?? '-')),
                 $r['km_start_sewa'] !== null ? (int) $r['km_start_sewa'] : '-',
@@ -111,6 +115,8 @@ class BatchSvcVehicleProfileExport implements FromCollection, WithHeadings, Shou
             '',
             '',
             '',
+            '',
+            '',
             $totalJobs,
             $overallDpp,
             $overallPpn,
@@ -123,12 +129,12 @@ class BatchSvcVehicleProfileExport implements FromCollection, WithHeadings, Shou
     public function columnFormats(): array
     {
         return [
-            'J' => '#,##0',
-            'K' => '#,##0',
+            'L' => '#,##0',
             'M' => '#,##0',
-            'N' => '#,##0',
             'O' => '#,##0',
             'P' => '#,##0',
+            'Q' => '#,##0',
+            'R' => '#,##0',
         ];
     }
 

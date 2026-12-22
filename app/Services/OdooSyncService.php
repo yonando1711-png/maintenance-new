@@ -253,7 +253,7 @@ class OdooSyncService
             // Fetch Lots (Vehicles)
             $lotsMap = [];
             if (!empty($allLotIds)) {
-                $res = $this->odooCall('object', 'execute_kw', [$this->db, $this->uid, $this->apiKey, 'stock.lot', 'read', [$allLotIds], ['fields' => ['name', 'ref', 'color_id', 'purchase_date', 'receive_date', 'last_km', 'last_km_update_date', 'vehicle_year', 'engine_number', 'product_id']]]);
+                $res = $this->odooCall('object', 'execute_kw', [$this->db, $this->uid, $this->apiKey, 'stock.lot', 'read', [$allLotIds], ['fields' => ['name', 'ref', 'color_id', 'purchase_date', 'receive_date', 'last_km', 'last_km_update_date', 'lokasi_pemakaian', 'vehicle_year', 'engine_number', 'product_id']]]);
                 if ($res['success']) foreach ($res['result'] as $l) $lotsMap[$l['id']] = $l;
             }
 
@@ -343,6 +343,7 @@ class OdooSyncService
                 $vehicleYear = null;
                 $engineNumber = null;
                 $warna = '';
+                $lokasiPemakaian = null;
                 $lot = null;
 
                 if ($orderLotId && isset($lotsMap[$orderLotId])) {
@@ -353,6 +354,7 @@ class OdooSyncService
                     if (!empty($lot['receive_date']) && is_string($lot['receive_date'])) $receiveDate = $lot['receive_date'];
                     if (isset($lot['last_km']) && $lot['last_km'] !== false && is_numeric($lot['last_km'])) $lastKm = (int) $lot['last_km'];
                     if (!empty($lot['last_km_update_date']) && is_string($lot['last_km_update_date'])) $lastKmUpdateDate = $lot['last_km_update_date'];
+                    if (!empty($lot['lokasi_pemakaian']) && is_string($lot['lokasi_pemakaian'])) $lokasiPemakaian = mb_substr(trim($lot['lokasi_pemakaian']), 0, 255, 'UTF-8');
                     if (!empty($lot['vehicle_year'])) $vehicleYear = $lot['vehicle_year'];
                     if (!empty($lot['engine_number'])) $engineNumber = $lot['engine_number'];
                     if (!empty($lot['color_id']) && is_array($lot['color_id'])) $warna = $lot['color_id'][1];
@@ -395,6 +397,9 @@ class OdooSyncService
                     if ($lastKmUpdateDate) {
                         $updateData['last_km_update_date'] = $lastKmUpdateDate;
                     }
+                    if ($lokasiPemakaian !== null && $lokasiPemakaian !== '') {
+                        $updateData['lokasi_pemakaian'] = $lokasiPemakaian;
+                    }
                     if ($vehicleYear) {
                         $updateData['tahun_pembuatan'] = $vehicleYear;
                     }
@@ -419,6 +424,7 @@ class OdooSyncService
                         'tanggal_penyerahan' => $receiveDate,
                         'last_km' => $lastKm,
                         'last_km_update_date' => $lastKmUpdateDate,
+                        'lokasi_pemakaian' => $lokasiPemakaian,
                         'nomor_kk' => '',
                         'model' => $vehicleModel,
                         'tahun_pembuatan' => $vehicleYear ?: now()->format('Y'),
@@ -909,7 +915,7 @@ class OdooSyncService
                 'stock.lot', 'search_read',
                 [$domain],
                 [
-                    'fields' => ['name', 'ref', 'color_id', 'purchase_date', 'receive_date', 'last_km', 'last_km_update_date', 'vehicle_year', 'engine_number', 'product_id'],
+                    'fields' => ['name', 'ref', 'color_id', 'purchase_date', 'receive_date', 'last_km', 'last_km_update_date', 'lokasi_pemakaian', 'vehicle_year', 'engine_number', 'product_id'],
                     'limit' => $limit,
                     'offset' => $offset,
                     'order' => 'create_date asc'
@@ -940,6 +946,7 @@ class OdooSyncService
                     $receiveDate = (!empty($lot['receive_date']) && is_string($lot['receive_date'])) ? $lot['receive_date'] : null;
                     $lastKm = (isset($lot['last_km']) && $lot['last_km'] !== false && is_numeric($lot['last_km'])) ? (int) $lot['last_km'] : null;
                     $lastKmUpdateDate = (!empty($lot['last_km_update_date']) && is_string($lot['last_km_update_date'])) ? $lot['last_km_update_date'] : null;
+                    $lokasiPemakaian = (!empty($lot['lokasi_pemakaian']) && is_string($lot['lokasi_pemakaian'])) ? mb_substr(trim($lot['lokasi_pemakaian']), 0, 255, 'UTF-8') : null;
                     $vehicleYear = $lot['vehicle_year'] ?? null;
                     $engineNumber = $lot['engine_number'] ?? null;
                     $warna = '';
@@ -992,6 +999,9 @@ class OdooSyncService
                         if ($lastKmUpdateDate) {
                             $updateData['last_km_update_date'] = $lastKmUpdateDate;
                         }
+                        if ($lokasiPemakaian !== null && $lokasiPemakaian !== '') {
+                            $updateData['lokasi_pemakaian'] = $lokasiPemakaian;
+                        }
                         $existingMobil->update($updateData);
                     } else {
                         Mobil::create([
@@ -1003,6 +1013,7 @@ class OdooSyncService
                             'tanggal_penyerahan' => $receiveDate,
                             'last_km' => $lastKm,
                             'last_km_update_date' => $lastKmUpdateDate,
+                            'lokasi_pemakaian' => $lokasiPemakaian,
                             'tahun_pembuatan' => $vehicleYear ?: now()->format('Y'),
                             'nomor_mesin' => $engineNumber ?: '',
                             'nomor_kk' => '',
@@ -1468,7 +1479,7 @@ class OdooSyncService
                 }
             }
             $saleOrderMap = !empty($saleIds)
-                ? $this->odooBatchRead('sale.order', array_keys($saleIds), ['id', 'partner_id', 'actual_start_rental', 'actual_end_rental', 'state'])
+                ? $this->odooBatchRead('sale.order', array_keys($saleIds), ['id', 'partner_id', 'team_id', 'actual_start_rental', 'actual_end_rental', 'state'])
                 : [];
 
             // Also read active stock.lot.rental_id so latest_customer / start / end reflect live active contracts accurately
@@ -1503,7 +1514,7 @@ class OdooSyncService
             } while (true);
 
             if (!empty($activeSoIds)) {
-                $extraSos = $this->odooBatchRead('sale.order', array_keys($activeSoIds), ['id', 'partner_id', 'actual_start_rental', 'actual_end_rental', 'state']);
+                $extraSos = $this->odooBatchRead('sale.order', array_keys($activeSoIds), ['id', 'partner_id', 'team_id', 'actual_start_rental', 'actual_end_rental', 'state']);
                 foreach ($extraSos as $sid => $sRow) {
                     $saleOrderMap[$sid] = $sRow;
                 }
@@ -1581,6 +1592,9 @@ class OdooSyncService
                 $soEndDate = ($so && !empty($so['actual_end_rental']))
                     ? $this->convertOdooUtcToJakarta($so['actual_end_rental'])
                     : null;
+                $soSalesTeam = ($so && !empty($so['team_id']) && is_array($so['team_id']))
+                    ? mb_substr(trim((string) ($so['team_id'][1] ?? '')), 0, 150, 'UTF-8')
+                    : null;
 
                 // Vehicle-level fallback: strictly first non-cancelled /OUT/ KM + earliest non-cancelled SO start date
                 if (!isset($vehicleRentals[$cleanPlate])) {
@@ -1619,6 +1633,7 @@ class OdooSyncService
                         'id_customer' => $meta['id_customer'],
                         'kode_customer' => $meta['kode_customer'],
                         'nama_customer' => $meta['nama_customer'],
+                        'sales_team' => $soSalesTeam,
                         'tanggal_start_sewa' => $soStartDate ?: $move['date'],
                         'tanggal_end_sewa' => $soEndDate,
                         'has_so_date' => $soStartDate !== null,
@@ -1633,6 +1648,9 @@ class OdooSyncService
                     }
                     if ($soEndDate !== null && ($perCustomerRentals[$pairKey]['tanggal_end_sewa'] === null || $soEndDate > $perCustomerRentals[$pairKey]['tanggal_end_sewa'])) {
                         $perCustomerRentals[$pairKey]['tanggal_end_sewa'] = $soEndDate;
+                    }
+                    if ($soSalesTeam !== null && $soSalesTeam !== '') {
+                        $perCustomerRentals[$pairKey]['sales_team'] = $soSalesTeam;
                     }
                 }
             }
@@ -1665,8 +1683,13 @@ class OdooSyncService
                         : ($activePair['tanggal_end_sewa'] ?? ($latestOutPair['tanggal_end_sewa'] ?? null));
                     $kmStart = $activePair ? $activePair['km_start_sewa'] : ($latestOutPair['km_start_sewa'] ?? null);
 
+                    $activeSalesTeam = (!empty($activeSo['team_id']) && is_array($activeSo['team_id']))
+                        ? mb_substr(trim((string) ($activeSo['team_id'][1] ?? '')), 0, 150, 'UTF-8')
+                        : ($activePair['sales_team'] ?? ($latestOutPair['sales_team'] ?? null));
+
                     $latestProfileByPlate[$cleanPlate] = [
                         'latest_customer' => $activeMeta['nama_customer'] ?? ($latestOutPair['nama_customer'] ?? null),
+                        'latest_sales_team' => $activeSalesTeam !== '' ? $activeSalesTeam : null,
                         'latest_start_sewa' => $startDt,
                         'latest_end_sewa' => $endDt,
                         'latest_km_start_sewa' => $kmStart,
@@ -1674,6 +1697,7 @@ class OdooSyncService
                 } elseif ($latestOutPair) {
                     $latestProfileByPlate[$cleanPlate] = [
                         'latest_customer' => $latestOutPair['nama_customer'],
+                        'latest_sales_team' => !empty($latestOutPair['sales_team']) ? $latestOutPair['sales_team'] : null,
                         'latest_start_sewa' => $latestOutPair['tanggal_start_sewa'],
                         'latest_end_sewa' => $latestOutPair['tanggal_end_sewa'],
                         'latest_km_start_sewa' => $latestOutPair['km_start_sewa'],
@@ -1701,6 +1725,7 @@ class OdooSyncService
             $updatedCount = 0;
             $customerPairsSynced = 0;
             $hasLatestCols = \Illuminate\Support\Facades\Schema::hasColumn('mobil', 'latest_customer');
+            $hasSalesTeamCol = \Illuminate\Support\Facades\Schema::hasColumn('mobil', 'latest_sales_team');
             $hasMrsEndCol = \Illuminate\Support\Facades\Schema::hasColumn('mobil_rental_starts', 'tanggal_end_sewa');
             $now = now();
 
@@ -1722,6 +1747,9 @@ class OdooSyncService
                 }
                 if ($hasLatestCols && isset($latestProfileByPlate[$cleanPlate])) {
                     $updatePayload['latest_customer'] = $latestProfileByPlate[$cleanPlate]['latest_customer'];
+                    if ($hasSalesTeamCol) {
+                        $updatePayload['latest_sales_team'] = $latestProfileByPlate[$cleanPlate]['latest_sales_team'] ?? null;
+                    }
                     $updatePayload['latest_start_sewa'] = $latestProfileByPlate[$cleanPlate]['latest_start_sewa'];
                     $updatePayload['latest_end_sewa'] = $latestProfileByPlate[$cleanPlate]['latest_end_sewa'];
                     $updatePayload['latest_km_start_sewa'] = $latestProfileByPlate[$cleanPlate]['latest_km_start_sewa'];

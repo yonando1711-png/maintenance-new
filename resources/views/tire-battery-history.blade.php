@@ -347,7 +347,7 @@ function tireBatteryPage() {
                     { data: 'posisi_km', className: 'text-right', render: (d, t, row) => '<span class="font-mono font-medium text-slate-800 dark:text-slate-200 whitespace-nowrap">' + escapeHtml(row.posisi_km_formatted) + '</span>' },
                     { data: 'position_or_product', render: d => '<span class="text-slate-700 dark:text-slate-200">' + escapeHtml(d) + '</span>' },
                     { data: 'brand', render: d => '<span class="font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap">' + escapeHtml(d) + '</span>' },
-                    { data: 'code', render: d => '<span class="font-mono text-xs text-slate-700 dark:text-slate-300">' + escapeHtml(d) + '</span>' },
+                    { data: 'code', render: d => '<span class="font-mono text-sm font-bold text-slate-900 dark:text-white tracking-wide whitespace-nowrap">' + escapeHtml(d) + '</span>' },
                     { data: 'note', render: d => '<span class="text-xs text-slate-500 dark:text-slate-400">' + escapeHtml(d) + '</span>' },
                     {
                         data: 'source',
@@ -474,7 +474,7 @@ function tireBatteryPage() {
                         { text: row.posisi_km || '0', alignment: 'right', margin: [0, 0, 4, 0], noWrap: true },
                         { text: posText },
                         { text: row.brand || '-' },
-                        { text: row.code || '-' }
+                        { text: row.code || '-', bold: true }
                     ]);
                 });
 
