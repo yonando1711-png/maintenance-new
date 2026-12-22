@@ -146,10 +146,24 @@
                 </a>
 
                 <a href="{{ route('maintenance.batch.export.product') }}" class="sidebar-link flex items-center gap-3 px-4 py-3 rounded-xl text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800 hover:text-indigo-600 dark:hover:text-indigo-400 transition-all group {{ request()->routeIs('maintenance.batch.export.product') ? 'active' : '' }}"
-                   title="Batch Export Model Mobil">
+                   title="Batch SVC (Model & Kendaraan)">
                    <svg class="w-5 h-5 group-hover:scale-110 transition-transform flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10"></path></svg>
                     <span class="font-medium whitespace-nowrap overflow-hidden transition-all duration-300" 
-                          :class="sidebarCollapsed ? 'w-0 opacity-0' : 'w-auto opacity-100'">Batch Model</span>
+                          :class="sidebarCollapsed ? 'w-0 opacity-0' : 'w-auto opacity-100'">Batch SVC</span>
+                </a>
+
+                <a href="{{ route('maintenance.history.ban') }}" class="sidebar-link flex items-center gap-3 px-4 py-3 rounded-xl text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800 hover:text-indigo-600 dark:hover:text-indigo-400 transition-all group {{ request()->routeIs('maintenance.history.ban') ? 'active' : '' }}"
+                   title="History Ban (Tires)">
+                   <svg class="w-5 h-5 group-hover:scale-110 transition-transform flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 21a9 9 0 100-18 9 9 0 000 18zm0-5a4 4 0 100-8 4 4 0 000 8z"></path></svg>
+                    <span class="font-medium whitespace-nowrap overflow-hidden transition-all duration-300" 
+                          :class="sidebarCollapsed ? 'w-0 opacity-0' : 'w-auto opacity-100'">History Ban</span>
+                </a>
+
+                <a href="{{ route('maintenance.history.aki') }}" class="sidebar-link flex items-center gap-3 px-4 py-3 rounded-xl text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800 hover:text-indigo-600 dark:hover:text-indigo-400 transition-all group {{ request()->routeIs('maintenance.history.aki') ? 'active' : '' }}"
+                   title="History Aki (Accu)">
+                   <svg class="w-5 h-5 group-hover:scale-110 transition-transform flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"></path></svg>
+                    <span class="font-medium whitespace-nowrap overflow-hidden transition-all duration-300" 
+                          :class="sidebarCollapsed ? 'w-0 opacity-0' : 'w-auto opacity-100'">History Aki</span>
                 </a>
 
                 <div class="text-xs font-semibold text-slate-400 dark:text-slate-500 uppercase tracking-wider mb-2 mt-6 px-2 whitespace-nowrap overflow-hidden transition-all duration-300"

@@ -23,9 +23,16 @@ class Mobil extends Model
         'warna',
         'nomor_mesin',
         'tanggal_pembelian',
+        'tanggal_penyerahan',
         'tanggal_start_sewa',
         'km_start_sewa',
+        'last_km',
+        'last_km_update_date',
         'rental_reference',
+        'latest_customer',
+        'latest_start_sewa',
+        'latest_end_sewa',
+        'latest_km_start_sewa',
         'kode_sup',
     ];
 

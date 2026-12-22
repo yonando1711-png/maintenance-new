@@ -37,6 +37,11 @@ Schedule::call(function () {
         };
 
         if ($shouldRun) {
+            if (\App\Services\OdooSyncService::isSyncLockedByOther('scheduler')) {
+                \Illuminate\Support\Facades\Log::info('Skipping Scheduled Odoo Sync: another manual/CLI sync is currently active.');
+                return;
+            }
+
             \Illuminate\Support\Facades\Log::info('Triggering Scheduled Odoo Syncs...');
             
             // 1. Sync Job Orders and Bills (The one configured in the Maintenance UI)
@@ -47,6 +52,9 @@ Schedule::call(function () {
 
             // 3. Sync Vehicle Rental Starts & KM
             Artisan::call('maintenance:sync-rental-starts');
+
+            // 4. Sync Historical Ban & Historical Aki from Odoo (>= 2025-05-01)
+            Artisan::call('maintenance:sync-tire-battery');
         }
     } catch (\Exception $e) {
         // Database not available or other error - skip silently

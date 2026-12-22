@@ -27,14 +27,16 @@ class BatchProductModelCostMatrixExport implements WithMultipleSheets
     protected $models;
     protected $startDate;
     protected $endDate;
+    protected $plates;
 
-    public function __construct(array $models = [], ?string $startDate = null, ?string $endDate = null)
+    public function __construct(array $models = [], ?string $startDate = null, ?string $endDate = null, array $plates = [])
     {
         @ini_set('memory_limit', '1024M');
         @set_time_limit(300);
         $this->models = $models;
         $this->startDate = $startDate;
         $this->endDate = $endDate;
+        $this->plates = $plates;
     }
 
     /**
@@ -285,7 +287,7 @@ class BatchProductModelCostMatrixExport implements WithMultipleSheets
      */
     public function sheets(): array
     {
-        if (empty($this->models)) {
+        if (empty($this->models) && empty($this->plates)) {
             return [
                 new BatchProductMatrixModelSummarySheet(collect([])),
                 new BatchProductMatrixDetailJobSheet([]),
@@ -296,8 +298,24 @@ class BatchProductModelCostMatrixExport implements WithMultipleSheets
             ];
         }
 
-        // Fetch all vehicles under the selected models
-        $vehicles = Mobil::whereIn('model', $this->models)->get()->keyBy('nomor_chassis');
+        // Fetch vehicles under selected models OR selected normalized plates
+        if (!empty($this->plates)) {
+            $cleanPlates = array_values(array_unique(array_filter(array_map(
+                fn ($p) => strtoupper((string) preg_replace('/[\s\-]+/', '', trim((string) $p))),
+                $this->plates
+            ))));
+            $placeholders = implode(',', array_fill(0, count($cleanPlates), '?'));
+            $vehicles = Mobil::whereRaw(
+                "REPLACE(REPLACE(UPPER(TRIM(nomor_polisi)), ' ', ''), '-', '') IN ({$placeholders})",
+                $cleanPlates
+            )->get()->keyBy('nomor_chassis');
+
+            if (empty($this->models)) {
+                $this->models = $vehicles->pluck('model')->filter()->unique()->values()->all();
+            }
+        } else {
+            $vehicles = Mobil::whereIn('model', $this->models)->get()->keyBy('nomor_chassis');
+        }
         $chassisList = $vehicles->keys()->toArray();
 
         // Query transactions with relations

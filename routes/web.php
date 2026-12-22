@@ -57,8 +57,15 @@ Route::middleware('auth')->group(function () {
         Route::match(['get', 'post'], '/batch-export-preview', [\App\Http\Controllers\BatchExportController::class, 'preview'])->name('batch.export.preview');
         Route::match(['get', 'post'], '/batch-export-download', [\App\Http\Controllers\BatchExportController::class, 'download'])->name('batch.export.download');
         Route::get('/batch-export-product', [\App\Http\Controllers\BatchProductExportController::class, 'index'])->name('batch.export.product');
-        Route::get('/batch-export-product-preview', [\App\Http\Controllers\BatchProductExportController::class, 'preview'])->name('batch.export.product.preview');
-        Route::get('/batch-export-product-download', [\App\Http\Controllers\BatchProductExportController::class, 'download'])->name('batch.export.product.download');
+        Route::match(['get', 'post'], '/batch-export-product-preview', [\App\Http\Controllers\BatchProductExportController::class, 'preview'])->name('batch.export.product.preview');
+        Route::match(['get', 'post'], '/batch-export-product-download', [\App\Http\Controllers\BatchProductExportController::class, 'download'])->name('batch.export.product.download');
+
+        // History Ban & History Aki (2 separate menus matching legacy Rentcar)
+        Route::get('/history-ban', [\App\Http\Controllers\TireBatteryHistoryController::class, 'banIndex'])->name('history.ban');
+        Route::get('/history-aki', [\App\Http\Controllers\TireBatteryHistoryController::class, 'akiIndex'])->name('history.aki');
+        Route::get('/history-tire-battery-data', [\App\Http\Controllers\TireBatteryHistoryController::class, 'data'])->name('history.tire_battery.data');
+        Route::get('/history-tire-battery-export', [\App\Http\Controllers\TireBatteryHistoryController::class, 'export'])->name('history.tire_battery.export');
+        Route::get('/history-tire-battery-plates', [\App\Http\Controllers\TireBatteryHistoryController::class, 'searchPlates'])->name('history.tire_battery.plates');
     });
 
     // ──────────────────────────────────────────
@@ -83,6 +90,8 @@ Route::middleware('auth')->group(function () {
         Route::post('maintenance/odoo/test-connection', [\App\Http\Controllers\OdooSettingController::class, 'testConnection'])->name('maintenance.odoo.test_connection');
         Route::post('maintenance/odoo/sync-now', [\App\Http\Controllers\OdooSettingController::class, 'syncNow'])->name('maintenance.odoo.sync_now');
         Route::post('maintenance/odoo/sync-rental-starts', [\App\Http\Controllers\OdooSettingController::class, 'syncRentalStartsNow'])->name('maintenance.odoo.sync_rental_starts');
+        Route::post('maintenance/odoo/sync-tire-battery', [\App\Http\Controllers\OdooSettingController::class, 'syncTireBatteryNow'])->name('maintenance.odoo.sync_tire_battery');
+        Route::post('maintenance/odoo/import-legacy-ban-aki', [\App\Http\Controllers\OdooSettingController::class, 'importLegacyTireBattery'])->name('maintenance.odoo.import_legacy_ban_aki');
         Route::get('maintenance/odoo/sync-counts', [\App\Http\Controllers\OdooSettingController::class, 'getSyncCounts'])->name('maintenance.odoo.sync_counts');
         Route::get('maintenance/odoo/sync-status', [\App\Http\Controllers\OdooSettingController::class, 'syncStatus'])->name('maintenance.odoo.sync_status');
     });
