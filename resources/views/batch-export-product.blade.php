@@ -385,6 +385,8 @@
                             <th class="py-3 px-2.5 text-center whitespace-nowrap">Tahun</th>
                             <th class="py-3 px-3 text-center whitespace-nowrap">Tgl Penyerahan / Beli</th>
                             <th class="py-3 px-3 min-w-[180px]">Customer Latest</th>
+                            <th class="py-3 px-3 min-w-[150px]">Sales Team</th>
+                            <th class="py-3 px-3 min-w-[140px]">Lokasi Pemakaian</th>
                             <th class="py-3 px-3 text-center whitespace-nowrap">Start Sewa</th>
                             <th class="py-3 px-3 text-center whitespace-nowrap">End Sewa</th>
                             <th class="py-3 px-3 text-right whitespace-nowrap">KM Start</th>
@@ -413,6 +415,8 @@
                                     <span x-show="v.tanggal_penyerahan_is_fallback" class="block text-[9px] text-amber-600 dark:text-amber-400" title="Tanggal Penyerahan kosong, otomatis menggunakan Tanggal Pembelian">(Tgl Beli)</span>
                                 </td>
                                 <td class="py-3 px-3 text-[11px] text-slate-700 dark:text-slate-200" x-text="v.customer_latest"></td>
+                                <td class="py-3 px-3 text-[11px] text-slate-600 dark:text-slate-300" x-text="v.sales_team || '-'"></td>
+                                <td class="py-3 px-3 text-[11px] text-slate-600 dark:text-slate-300" x-text="v.lokasi_pemakaian || '-'"></td>
                                 <td class="py-3 px-3 text-center font-mono text-[11px] whitespace-nowrap" x-text="v.tgl_start_sewa_display"></td>
                                 <td class="py-3 px-3 text-center font-mono text-[11px] whitespace-nowrap" x-text="v.tgl_end_sewa_display"></td>
                                 <td class="py-3 px-3 text-right font-mono text-[11px] whitespace-nowrap tabular-nums" x-text="v.km_start_sewa_formatted"></td>
@@ -433,7 +437,7 @@
                         </template>
 
                         <tr x-show="!previewData || !previewData.vehicles || previewData.vehicles.length === 0">
-                            <td colspan="17" class="py-12 text-center text-slate-400 dark:text-slate-500">
+                            <td colspan="19" class="py-12 text-center text-slate-400 dark:text-slate-500">
                                 <div class="flex flex-col items-center justify-center gap-2">
                                     <svg class="w-8 h-8 text-slate-300 dark:text-slate-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"></path></svg>
                                     <span>Belum ada nomor polisi yang dipilih. Ketik nopol di kotak atas, tempel daftar, atau klik <strong>Import Excel</strong>.</span>
@@ -443,7 +447,7 @@
                     </tbody>
                     <tfoot x-show="previewData && previewData.vehicles && previewData.vehicles.length > 0" class="bg-slate-100 dark:bg-slate-900 font-bold text-slate-800 dark:text-slate-100 border-t-2 border-slate-300 dark:border-slate-700">
                         <tr>
-                            <td colspan="12" class="py-4 px-4 uppercase tracking-wider text-xs font-black text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                            <td colspan="14" class="py-4 px-4 uppercase tracking-wider text-xs font-black text-slate-700 dark:text-slate-200 whitespace-nowrap">
                                 Total Keseluruhan (<span x-text="previewData?.totalVehicles ?? 0"></span> Kendaraan)
                             </td>
                             <td class="py-4 px-2.5 text-center font-bold whitespace-nowrap" x-text="previewData?.totalTransactions ?? 0"></td>
@@ -1086,6 +1090,8 @@
                     { text: 'Thn', style: 'tableHeader', alignment: 'center' },
                     { text: 'Tgl Serah/Beli', style: 'tableHeader', alignment: 'center' },
                     { text: 'Customer Latest', style: 'tableHeader' },
+                    { text: 'Sales Team', style: 'tableHeader' },
+                    { text: 'Lokasi Pemakaian', style: 'tableHeader' },
                     { text: 'Start Sewa', style: 'tableHeader', alignment: 'center' },
                     { text: 'End Sewa', style: 'tableHeader', alignment: 'center' },
                     { text: 'KM Start', style: 'tableHeader', alignment: 'right' },
@@ -1105,6 +1111,8 @@
                         { text: r.tahun_mobil || '-', alignment: 'center', fillColor: bg },
                         { text: r.tanggal_penyerahan_display || '-', alignment: 'center', fillColor: bg },
                         { text: r.customer_latest || '-', fillColor: bg },
+                        { text: r.sales_team || '-', fillColor: bg },
+                        { text: r.lokasi_pemakaian || '-', fillColor: bg },
                         { text: r.tgl_start_sewa_display || '-', alignment: 'center', fillColor: bg },
                         { text: r.tgl_end_sewa_display || '-', alignment: 'center', fillColor: bg },
                         { text: r.km_start_sewa_formatted || '-', alignment: 'right', fillColor: bg },
@@ -1116,8 +1124,8 @@
                 });
 
                 body.push([
-                    { text: 'TOTAL (' + (data.totalVehicles || 0) + ' UNIT)', colSpan: 12, bold: true, fillColor: '#e2e8f0', alignment: 'right' },
-                    {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
+                    { text: 'TOTAL (' + (data.totalVehicles || 0) + ' UNIT)', colSpan: 14, bold: true, fillColor: '#e2e8f0', alignment: 'right' },
+                    {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
                     { text: data.overallCostFormatted || 'Rp 0', bold: true, fillColor: '#e2e8f0', alignment: 'right' },
                     { text: data.overallGrandFormatted || 'Rp 0', bold: true, fillColor: '#e2e8f0', alignment: 'right', color: '#b91c1c' }
                 ]);
@@ -1125,15 +1133,15 @@
                 let docDefinition = {
                     pageSize: 'A4',
                     pageOrientation: 'landscape',
-                    pageMargins: [16, 20, 16, 20],
+                    pageMargins: [12, 18, 12, 18],
                     content: [
-                        { text: 'BATCH SVC — VEHICLE PROFILE & TOTAL BIAYA MAINTENANCE', fontSize: 13, bold: true, color: '#1e293b', alignment: 'center' },
-                        { text: 'Periode Biaya: ' + (data.startDate || 'Semua') + ' s/d ' + (data.endDate || 'Semua') + ' | Dicetak: ' + data.generatedAt, fontSize: 7.5, color: '#64748b', alignment: 'center', margin: [0, 3, 0, 10] },
+                        { text: 'BATCH SVC — VEHICLE PROFILE & TOTAL BIAYA MAINTENANCE', fontSize: 12, bold: true, color: '#1e293b', alignment: 'center' },
+                        { text: 'Periode Biaya: ' + (data.startDate || 'Semua') + ' s/d ' + (data.endDate || 'Semua') + ' | Dicetak: ' + data.generatedAt, fontSize: 7, color: '#64748b', alignment: 'center', margin: [0, 3, 0, 8] },
                         {
                             table: {
                                 headerRows: 1,
                                 dontBreakRows: true,
-                                widths: [16, 44, 62, '*', 22, 44, 72, 42, 42, 34, 34, 42, 54, 56],
+                                widths: [14, 38, 54, '*', 20, 38, 58, 52, 48, 36, 36, 30, 30, 36, 48, 50],
                                 body: body
                             },
                             layout: {
@@ -1145,9 +1153,9 @@
                         }
                     ],
                     styles: {
-                        tableHeader: { bold: true, fontSize: 6.5, color: '#ffffff', fillColor: '#1e293b', margin: [0, 3, 0, 3] }
+                        tableHeader: { bold: true, fontSize: 6, color: '#ffffff', fillColor: '#1e293b', margin: [0, 3, 0, 3] }
                     },
-                    defaultStyle: { fontSize: 6.5 }
+                    defaultStyle: { fontSize: 6 }
                 };
 
                 let filename = data.suggestedFilename || ('Batch_SVC_Profile_' + moment().format('YYYYMMDD') + '.pdf');

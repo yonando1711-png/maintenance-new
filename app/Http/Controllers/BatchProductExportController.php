@@ -263,10 +263,16 @@ class BatchProductExportController extends Controller
                 }
             }
 
-            // Latest Customer + Actual Start / End Rental + KM Start Sewa (Latest Customer)
+            // Latest Customer + Sales Team + Lokasi Pemakaian + Actual Start / End Rental + KM Start Sewa (Latest Customer)
             $customerLatest = ($v && !empty($v->latest_customer))
                 ? trim((string) $v->latest_customer)
                 : (($mrs && !empty($mrs->nama_customer)) ? trim((string) $mrs->nama_customer) : '-');
+            $salesTeam = ($v && !empty(trim((string) ($v->latest_sales_team ?? ''))))
+                ? trim((string) $v->latest_sales_team)
+                : '-';
+            $lokasiPemakaian = ($v && !empty(trim((string) ($v->lokasi_pemakaian ?? ''))))
+                ? trim((string) $v->lokasi_pemakaian)
+                : '-';
 
             $startSewaRaw = ($v && !empty($v->latest_start_sewa))
                 ? $v->latest_start_sewa
@@ -302,6 +308,8 @@ class BatchProductExportController extends Controller
                 'tanggal_penyerahan_display' => $penyerahanFormatted,
                 'tanggal_penyerahan_is_fallback' => $isPenyerahanFallback,
                 'customer_latest' => $customerLatest,
+                'sales_team' => $salesTeam,
+                'lokasi_pemakaian' => $lokasiPemakaian,
                 'tgl_start_sewa_display' => $this->safeParseDate($startSewaRaw, 'd-m-Y', '-'),
                 'tgl_end_sewa_display' => $this->safeParseDate($endSewaRaw, 'd-m-Y', '-'),
                 'km_start_sewa' => $kmStartSewa,
