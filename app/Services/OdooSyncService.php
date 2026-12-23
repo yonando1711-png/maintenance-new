@@ -225,6 +225,60 @@ class OdooSyncService
                 ];
             }
 
+            // Backfill pre-2025-11-30 repair orders that received a Vendor Bill >= 2025-11-30
+            // (e.g. JO created Oct/Nov 2025, billed Dec 2025 or Jan 2026 like JO-JKT/2025/04145)
+            // so Step B does not silently skip them when $htransaksi is missing.
+            if (!empty($moves)) {
+                $roIdsInBatch = [];
+                $roJobsInBatch = [];
+                foreach ($ros as $ro) {
+                    if (!empty($ro['id'])) $roIdsInBatch[(int) $ro['id']] = true;
+                    if (!empty($ro['name'])) $roJobsInBatch[(string) $ro['name']] = true;
+                }
+
+                $candidateJobByRoId = [];
+                foreach ($moves as $move) {
+                    $rId = is_array($move['repair_id'] ?? null) ? (int) $move['repair_id'][0] : 0;
+                    $jobNo = is_array($move['repair_id'] ?? null) ? (string) ($move['repair_id'][1] ?? '') : '';
+                    $billDt = !empty($move['invoice_date']) && is_string($move['invoice_date'])
+                        ? substr($move['invoice_date'], 0, 10)
+                        : (!empty($move['create_date']) && is_string($move['create_date']) ? substr($move['create_date'], 0, 10) : '');
+                    if ($rId > 0 && $jobNo !== '' && $billDt >= '2025-11-30' && !isset($roIdsInBatch[$rId]) && !isset($roJobsInBatch[$jobNo])) {
+                        $candidateJobByRoId[$rId] = $jobNo;
+                    }
+                }
+
+                if (!empty($candidateJobByRoId)) {
+                    $existingJobs = Htransaksi::whereIn('nomor_job', array_values($candidateJobByRoId))
+                        ->pluck('nomor_job')
+                        ->flip()
+                        ->all();
+                    $missingRoIds = [];
+                    foreach ($candidateJobByRoId as $rId => $jobNo) {
+                        if (!isset($existingJobs[$jobNo])) {
+                            $missingRoIds[] = $rId;
+                        }
+                    }
+
+                    if (!empty($missingRoIds)) {
+                        foreach (array_chunk($missingRoIds, 200) as $idChunk) {
+                            $backfillRes = $this->odooCall('object', 'execute_kw', [
+                                $this->db, $this->uid, $this->apiKey,
+                                'repair.order', 'read',
+                                [$idChunk],
+                                ['fields' => ['name', 'lot_id', 'lot_vehicle_ref', 'service_type', 'km_pickup', 'km_return', 'compute_job_card_repair_notes', 'product_model_type_combined', 'partner_id', 'vendor_id', 'rental_id', 'order_line_ids', 'repair_service_ids', 'state', 'create_date', 'move_id', 'vendor_bill_ids', 'schedule_date', 'repair_end_datetime', 'is_internal_repair']]
+                            ]);
+                            if ($backfillRes['success'] && !empty($backfillRes['result'])) {
+                                foreach ($backfillRes['result'] as $bfRo) {
+                                    $bfRo['_backfill_from_bill'] = true;
+                                    $ros[] = $bfRo;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // --- Pre-fetch Related Data in Batch ---
             $allLotIds = [];
             $allLineIds = []; // account.move.line
@@ -308,7 +362,7 @@ class OdooSyncService
             // Map: repair_order_id => bill data
             $vendorBillsByRo = [];
             if (!empty($allVendorBillIds)) {
-                $res = $this->odooCall('object', 'execute_kw', [$this->db, $this->uid, $this->apiKey, 'account.move', 'read', [$allVendorBillIds], ['fields' => ['repair_id', 'amount_tax', 'amount_untaxed', 'amount_total', 'state']]]);
+                $res = $this->odooCall('object', 'execute_kw', [$this->db, $this->uid, $this->apiKey, 'account.move', 'read', [$allVendorBillIds], ['fields' => ['repair_id', 'invoice_date', 'amount_tax', 'amount_untaxed', 'amount_total', 'state']]]);
                 // Keep the bill with highest amount_total if multiple
                 if ($res['success']) {
                     foreach ($res['result'] as $bill) {
@@ -363,8 +417,16 @@ class OdooSyncService
                 // Use create_date for the date filter instead of schedule_date, because
                 // schedule_date can be backdated (e.g. a JO created in Jan 2026 may have
                 // schedule_date in Nov 2025), which would incorrectly skip legitimate orders.
+                // Exception: allow pre-2025-11-30 JOs that received a Vendor Bill >= 2025-11-30
+                // (or were explicitly targeted via $targetJo / bill backfill).
                 $jobDate = $ro['create_date'] ? Carbon::parse($ro['create_date'])->format('Y-m-d') : null;
-                if ($jobDate && $jobDate < '2025-11-30') {
+                $linkedBillDate = isset($vendorBillsByRo[$ro['id']]['invoice_date']) && is_string($vendorBillsByRo[$ro['id']]['invoice_date'])
+                    ? substr($vendorBillsByRo[$ro['id']]['invoice_date'], 0, 10)
+                    : null;
+                $allowPreCutoff = !empty($ro['_backfill_from_bill'])
+                    || !empty($targetJo)
+                    || ($linkedBillDate !== null && $linkedBillDate >= '2025-11-30');
+                if ($jobDate && $jobDate < '2025-11-30' && !$allowPreCutoff) {
                     Log::info('Skipping JO due to create_date < 2025-11-30: ' . ($ro['name'] ?? 'unknown') . ' (' . $jobDate . ')');
                     continue;
                 }
@@ -718,6 +780,14 @@ class OdooSyncService
             }
 
             DB::commit();
+
+            // Non-destructively flag Dec-2025 transition Rentcar duplicates that also exist as closed Odoo JOs
+            if (!$hasMore && ($phase === 'move' || $phase === 'all') && empty($targetJo)) {
+                $flagged = $this->markDec2025RentcarDuplicates();
+                if ($flagged > 0) {
+                    Log::info("Flagged {$flagged} transition-period Rentcar duplicate rows as state=duplicate_odoo.");
+                }
+            }
             
             // Only run heavy post-steps inline when caller requested monolithic mode ($runPostSteps = true)
             if ($runPostSteps && !$hasMore && ($phase === 'move' || $phase === 'all') && empty($targetJo)) {
@@ -767,6 +837,95 @@ class OdooSyncService
             $this->logHistory($sourceType, 'Failed', 0, 'Exception: ' . $e->getMessage() . " line " . $e->getLine());
             return ['success' => false, 'message' => "Error: " . $e->getMessage()];
         }
+    }
+
+    /**
+     * Non-destructively mark legacy Rentcar rows (state IS NULL or '') from the late-2025
+     * Rentcar->Odoo transition period as state = 'duplicate_odoo' when an identical closed
+     * Odoo 2025 JO already exists for the same vehicle (same chassis, same amount ±Rp 50,
+     * within ±21 days or matching KM within ±45 days).
+     * Reversible and idempotent: zero rows are deleted.
+     */
+    public function markDec2025RentcarDuplicates(): int
+    {
+        $odoo2025 = DB::table('htransaksi')
+            ->whereIn('state', ['done', '2binvoiced', 'close'])
+            ->where('nomor_job', 'like', 'JO-%/2025/%')
+            ->where('harga_total', '>', 0)
+            ->get(['id', 'nomor_job', 'nomor_chassis', 'tanggal_job', 'posisi_km', 'harga_total']);
+
+        if ($odoo2025->isEmpty()) {
+            return 0;
+        }
+
+        // Include already-flagged 'duplicate_odoo' rows so each Odoo JO stays paired 1:1
+        // with its original Rentcar twin and re-running sync NEVER flags a 2nd legitimate row.
+        $rentcarCandidates = DB::table('htransaksi')
+            ->where(function ($q) {
+                $q->whereNull('state')->orWhereIn('state', ['', 'duplicate_odoo']);
+            })
+            ->where('tanggal_job', '>=', '2025-10-01')
+            ->where('harga_total', '>', 0)
+            ->orderBy('id')
+            ->get(['id', 'nomor_job', 'nomor_chassis', 'tanggal_job', 'posisi_km', 'harga_total', 'state']);
+
+        if ($rentcarCandidates->isEmpty()) {
+            return 0;
+        }
+
+        $rcByChassis = [];
+        foreach ($rentcarCandidates as $rc) {
+            $ch = strtoupper(preg_replace('/\s+/', '', (string) $rc->nomor_chassis));
+            if ($ch !== '') {
+                $rcByChassis[$ch][] = $rc;
+            }
+        }
+
+        $toFlagIds = [];
+        $usedRcIds = [];
+        foreach ($odoo2025 as $od) {
+            $ch = strtoupper(preg_replace('/\s+/', '', (string) $od->nomor_chassis));
+            if ($ch === '' || empty($rcByChassis[$ch])) {
+                continue;
+            }
+            $odAmt = (float) $od->harga_total;
+            $odTs = strtotime(substr((string) $od->tanggal_job, 0, 10));
+            $odKm = (int) $od->posisi_km;
+
+            foreach ($rcByChassis[$ch] as $rc) {
+                if (isset($usedRcIds[$rc->id])) {
+                    continue;
+                }
+                $rcAmt = (float) $rc->harga_total;
+                if (abs($odAmt - $rcAmt) > 50) {
+                    continue;
+                }
+                $rcTs = strtotime(substr((string) $rc->tanggal_job, 0, 10));
+                $dayDiff = ($odTs && $rcTs) ? abs($odTs - $rcTs) / 86400 : 999;
+                $rcKm = (int) $rc->posisi_km;
+
+                if ($dayDiff <= 21 || ($odKm > 0 && $odKm === $rcKm && $dayDiff <= 45)) {
+                    $usedRcIds[$rc->id] = true;
+                    if (($rc->state ?? null) !== 'duplicate_odoo') {
+                        $toFlagIds[] = (int) $rc->id;
+                    }
+                    break;
+                }
+            }
+        }
+
+        if (empty($toFlagIds)) {
+            return 0;
+        }
+
+        $updated = 0;
+        foreach (array_chunk($toFlagIds, 200) as $chunk) {
+            $updated += DB::table('htransaksi')
+                ->whereIn('id', $chunk)
+                ->update(['state' => 'duplicate_odoo']);
+        }
+
+        return $updated;
     }
 
     public function getSyncStats($targetJo = null, bool $isFullSync = false)
