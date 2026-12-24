@@ -29,7 +29,7 @@ class MainController extends Controller
         $hasFilters = false;
         $htransaksiQuery = Htransaksi::with(['mobil', 'supplier', 'dtransaksi'])
             ->where(function($q) {
-                $q->whereNotIn('state', ['cancel', 'duplicate_odoo'])
+                $q->whereNotIn('state', ['cancel', 'duplicate_odoo', 'reimbursed'])
                   ->orWhereNull('state');
             });
 
@@ -117,7 +117,7 @@ class MainController extends Controller
                 ->map(function ($vehicle) use ($request, $customerID, $perCustomerStartsByPlate, $perCustomerStartsByChassis) {
                     $baseQuery = Htransaksi::where('nomor_chassis', $vehicle->nomor_chassis)
                         ->where(function($q) {
-                            $q->whereNotIn('state', ['cancel', 'duplicate_odoo'])
+                            $q->whereNotIn('state', ['cancel', 'duplicate_odoo', 'reimbursed'])
                               ->orWhereNull('state');
                         });
                     
@@ -146,7 +146,7 @@ class MainController extends Controller
                     // Fetch the absolute last job of the vehicle ignoring date and customer filters
                     $lastJob = Htransaksi::where('nomor_chassis', $vehicle->nomor_chassis)
                         ->where(function($q) {
-                            $q->whereNotIn('state', ['cancel', 'duplicate_odoo'])
+                            $q->whereNotIn('state', ['cancel', 'duplicate_odoo', 'reimbursed'])
                               ->orWhereNull('state');
                         })
                         ->where(function($q) use ($closedStates) {
@@ -205,7 +205,7 @@ class MainController extends Controller
                 $htransaksiQuery = Htransaksi::with(['mobil', 'supplier', 'dtransaksi'])
                     ->where('id_customer', $customer->id)
                     ->where(function($q) {
-                        $q->whereNotIn('state', ['cancel', 'duplicate_odoo'])
+                        $q->whereNotIn('state', ['cancel', 'duplicate_odoo', 'reimbursed'])
                           ->orWhereNull('state');
                     });
 
@@ -226,7 +226,7 @@ class MainController extends Controller
             $customer = Customer::where('kode_customer', $request->nama_customer)->first();
             $query = Htransaksi::with(['mobil', 'supplier', 'dtransaksi'])
                 ->where(function($q) {
-                    $q->whereNotIn('state', ['cancel', 'duplicate_odoo'])
+                    $q->whereNotIn('state', ['cancel', 'duplicate_odoo', 'reimbursed'])
                       ->orWhereNull('state');
                 });
             if ($customer) {
@@ -252,7 +252,7 @@ class MainController extends Controller
         else {
             $query = Htransaksi::with(['mobil', 'supplier', 'dtransaksi'])
                 ->where(function($q) {
-                    $q->whereNotIn('state', ['cancel', 'duplicate_odoo'])
+                    $q->whereNotIn('state', ['cancel', 'duplicate_odoo', 'reimbursed'])
                       ->orWhereNull('state');
                 });
             if ($request->nomor_polisi) {

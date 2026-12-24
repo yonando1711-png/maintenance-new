@@ -23,6 +23,52 @@ class OdooSyncService
     protected $user;
     protected $apiKey;
     protected $uid = null;
+    protected ?array $reimbursableAccountIds = null;
+
+    /**
+     * Resolve Odoo account.account IDs for Account 118005 (By Yang Ditagihkan Kembali).
+     */
+    protected function getReimbursableAccountIds(): array
+    {
+        if ($this->reimbursableAccountIds !== null) {
+            return $this->reimbursableAccountIds;
+        }
+
+        $res = $this->odooCall('object', 'execute_kw', [
+            $this->db, $this->uid, $this->apiKey,
+            'account.account', 'search_read',
+            [[['code', '=', '118005']]],
+            ['fields' => ['id']],
+        ]);
+
+        $ids = [];
+        if (($res['success'] ?? false) && is_array($res['result'] ?? null)) {
+            foreach ($res['result'] as $acc) {
+                $id = (int) ($acc['id'] ?? 0);
+                if ($id > 0) {
+                    $ids[] = $id;
+                }
+            }
+        }
+
+        return $this->reimbursableAccountIds = $ids;
+    }
+
+    /**
+     * Determine whether an Odoo account.move.line is booked to Account 118005
+     * (By Yang Ditagihkan Kembali — customer-reimbursable cost).
+     */
+    protected function isReimbursableBillLine(array $line, array $reimbAccIds): bool
+    {
+        $acc = $line['account_id'] ?? null;
+        $accId = is_array($acc) ? (int) ($acc[0] ?? 0) : (int) $acc;
+        if ($accId > 0 && in_array($accId, $reimbAccIds, true)) {
+            return true;
+        }
+        $accName = is_array($acc) ? trim((string) ($acc[1] ?? '')) : '';
+
+        return $accName !== '' && str_starts_with($accName, '118005');
+    }
 
     /**
      * Atomically acquire or renew a MySQL-backed sync lock shared across app & scheduler containers.
@@ -342,7 +388,7 @@ class OdooSyncService
             // Fetch Bill Lines
             $billLinesMap = [];
             if (!empty($allLineIds)) {
-                $res = $this->odooCall('object', 'execute_kw', [$this->db, $this->uid, $this->apiKey, 'account.move.line', 'read', [$allLineIds], ['fields' => ['move_id', 'name', 'quantity', 'price_unit', 'price_subtotal', 'display_type', 'debit', 'credit', 'balance', 'product_id']]]);
+                $res = $this->odooCall('object', 'execute_kw', [$this->db, $this->uid, $this->apiKey, 'account.move.line', 'read', [$allLineIds], ['fields' => ['move_id', 'name', 'quantity', 'price_unit', 'price_subtotal', 'price_total', 'display_type', 'debit', 'credit', 'balance', 'product_id', 'account_id']]]);
                 if ($res['success']) {
                     foreach ($res['result'] as $bl) {
                         $mId = is_array($bl['move_id']) ? $bl['move_id'][0] : $bl['move_id'];
@@ -359,7 +405,41 @@ class OdooSyncService
             }
 
             // Fetch Vendor Bills linked to ROs (for tax & untaxed amounts)
-            // Map: repair_order_id => aggregated bill data (filters out duplicated manual stock bills via `ref`)
+            // Map: repair_order_id => aggregated bill data (filters out duplicated manual stock bills via `ref`
+            // and excludes Account 118005 "By Yang Ditagihkan Kembali" lines)
+            $reimbAccIds = (!empty($allVendorBillIds) || !empty($moves)) ? $this->getReimbursableAccountIds() : [];
+            $reimbByVendorBillId = [];
+            if (!empty($reimbAccIds) && !empty($allVendorBillIds)) {
+                foreach (array_chunk($allVendorBillIds, 500) as $vbChunk) {
+                    $rlRes = $this->odooCall('object', 'execute_kw', [
+                        $this->db, $this->uid, $this->apiKey,
+                        'account.move.line', 'search_read',
+                        [[['move_id', 'in', $vbChunk], ['account_id', 'in', $reimbAccIds]]],
+                        ['fields' => ['id', 'move_id', 'display_type', 'price_subtotal', 'price_total', 'account_id']],
+                    ]);
+                    if (($rlRes['success'] ?? false) && is_array($rlRes['result'] ?? null)) {
+                        foreach ($rlRes['result'] as $rl) {
+                            $dt = (string) ($rl['display_type'] ?? '');
+                            if (in_array($dt, ['line_section', 'line_note', 'payment_term', 'tax'], true)) {
+                                continue;
+                            }
+                            $mId = is_array($rl['move_id'] ?? null) ? (int) ($rl['move_id'][0] ?? 0) : (int) ($rl['move_id'] ?? 0);
+                            if ($mId <= 0) {
+                                continue;
+                            }
+                            $sub = (float) ($rl['price_subtotal'] ?? 0);
+                            $tot = (float) ($rl['price_total'] ?? $sub);
+                            if (!isset($reimbByVendorBillId[$mId])) {
+                                $reimbByVendorBillId[$mId] = ['untaxed' => 0.0, 'tax' => 0.0, 'total' => 0.0, 'line_count' => 0];
+                            }
+                            $reimbByVendorBillId[$mId]['untaxed'] += $sub;
+                            $reimbByVendorBillId[$mId]['tax'] += ($tot - $sub);
+                            $reimbByVendorBillId[$mId]['total'] += $tot;
+                            $reimbByVendorBillId[$mId]['line_count']++;
+                        }
+                    }
+                }
+            }
             $vendorBillsByRo = [];
             if (!empty($allVendorBillIds)) {
                 $roNameById = [];
@@ -414,11 +494,20 @@ class OdooSyncService
                         $sumTax = 0.0;
                         $sumTotal = 0.0;
                         $firstDate = null;
+                        $hadReimb = false;
                         foreach ($selected as $b) {
                             $sign = ((string) ($b['move_type'] ?? 'in_invoice')) === 'in_refund' ? -1.0 : 1.0;
-                            $sumUntaxed += $sign * (float) ($b['amount_untaxed'] ?? 0);
-                            $sumTax += $sign * (float) ($b['amount_tax'] ?? 0);
-                            $sumTotal += $sign * (float) ($b['amount_total'] ?? 0);
+                            $bId = (int) ($b['id'] ?? 0);
+                            $reimb = $reimbByVendorBillId[$bId] ?? null;
+                            $reimbUntaxed = $reimb ? (float) $reimb['untaxed'] : 0.0;
+                            $reimbTax = $reimb ? (float) $reimb['tax'] : 0.0;
+                            $reimbTotal = $reimb ? (float) $reimb['total'] : 0.0;
+                            if ($reimb !== null && ($reimb['line_count'] ?? 0) > 0) {
+                                $hadReimb = true;
+                            }
+                            $sumUntaxed += $sign * ((float) ($b['amount_untaxed'] ?? 0) - $reimbUntaxed);
+                            $sumTax += $sign * ((float) ($b['amount_tax'] ?? 0) - $reimbTax);
+                            $sumTotal += $sign * ((float) ($b['amount_total'] ?? 0) - $reimbTotal);
                             $dt = !empty($b['invoice_date']) && is_string($b['invoice_date']) ? $b['invoice_date'] : null;
                             if ($dt !== null && ($firstDate === null || $dt < $firstDate)) {
                                 $firstDate = $dt;
@@ -431,6 +520,8 @@ class OdooSyncService
                             'amount_untaxed' => $sumUntaxed,
                             'amount_total' => $sumTotal,
                             'state' => $selected[0]['state'] ?? 'posted',
+                            'has_reimbursable_lines' => $hadReimb,
+                            'is_fully_reimbursed' => $hadReimb && abs($sumUntaxed) < 0.01 && abs($sumTotal) < 0.01,
                         ];
                     }
                 }
@@ -755,8 +846,28 @@ class OdooSyncService
                 // harga_total stores the UNTAXED amount; harga_pajak stores tax separately
                 // so that grandTotal (harga_total + harga_pajak) = full total without double-counting
                 if (isset($vendorBillsByRo[$roId])) {
+                    if (!empty($vendorBillsByRo[$roId]['is_fully_reimbursed'])) {
+                        if ($htransaksi->nomor_invoice !== '' && $htransaksi->nomor_invoice !== '/') {
+                            Dtransaksi::where('nomor_invoice', $htransaksi->nomor_invoice)->delete();
+                        }
+                        $reimbUpdate = [
+                            'harga_part' => 0,
+                            'harga_total' => 0,
+                            'harga_jual' => 0,
+                            'harga_pajak' => 0,
+                            'harga_pajak_jual' => 0,
+                        ];
+                        if ($htransaksi->state !== 'cancel') {
+                            $reimbUpdate['state'] = 'reimbursed';
+                        }
+                        $htransaksi->update($reimbUpdate);
+                        $itemsSynced++;
+                        continue;
+                    }
                     $roTax = $vendorBillsByRo[$roId]['amount_tax'];
-                    $roHargaPart = $vendorBillsByRo[$roId]['amount_untaxed'] ?: $totalJO;
+                    $roHargaPart = !empty($vendorBillsByRo[$roId]['has_reimbursable_lines'])
+                        ? $vendorBillsByRo[$roId]['amount_untaxed']
+                        : ($vendorBillsByRo[$roId]['amount_untaxed'] ?: $totalJO);
                     $roHargaTotal = $roHargaPart; // untaxed only; tax is in harga_pajak
                 } elseif ($roMoveId && isset($roMovesMap[$roMoveId])) {
                     $roTax = $roMovesMap[$roMoveId]['amount_tax'];
@@ -854,15 +965,34 @@ class OdooSyncService
                 $calculatedTotal = 0.0;
                 $calculatedTax = 0.0;
                 $earliestBillDate = null;
+                $hadReimbLines = false;
                 foreach ($jobMoves as $jm) {
                     $sign = ((string) ($jm['move_type'] ?? 'in_invoice')) === 'in_refund' ? -1.0 : 1.0;
-                    $calculatedTotal += $sign * (float) ($jm['amount_untaxed'] ?? 0);
-                    $calculatedTax += $sign * (float) ($jm['amount_tax'] ?? 0);
+                    $reimbUntaxed = 0.0;
+                    $reimbTax = 0.0;
+                    if (isset($billLinesMap[$jm['id']])) {
+                        foreach ($billLinesMap[$jm['id']] as $bl) {
+                            $dt = (string) ($bl['display_type'] ?? '');
+                            if (in_array($dt, ['payment_term', 'tax', 'line_section', 'line_note'], true)) {
+                                continue;
+                            }
+                            if ($this->isReimbursableBillLine($bl, $reimbAccIds)) {
+                                $hadReimbLines = true;
+                                $sub = (float) ($bl['price_subtotal'] ?? 0);
+                                $tot = (float) ($bl['price_total'] ?? $sub);
+                                $reimbUntaxed += $sub;
+                                $reimbTax += ($tot - $sub);
+                            }
+                        }
+                    }
+                    $calculatedTotal += $sign * ((float) ($jm['amount_untaxed'] ?? 0) - $reimbUntaxed);
+                    $calculatedTax += $sign * ((float) ($jm['amount_tax'] ?? 0) - $reimbTax);
                     $bDt = !empty($jm['invoice_date']) && is_string($jm['invoice_date']) ? $jm['invoice_date'] : null;
                     if ($bDt !== null && ($earliestBillDate === null || $bDt < $earliestBillDate)) {
                         $earliestBillDate = $bDt;
                     }
                 }
+                $isFullyReimbursed = $hadReimbLines && abs($calculatedTotal) < 0.01 && abs($calculatedTotal + $calculatedTax) < 0.01;
 
                 // Sync Vendor/Supplier
                 $supplierId = '0';
@@ -884,10 +1014,30 @@ class OdooSyncService
                     Dtransaksi::whereIn('nomor_invoice', $deleteKeys)->delete();
                 }
 
+                if ($isFullyReimbursed) {
+                    $reimbUpdate = [
+                        'nomor_invoice' => $invoiceNo,
+                        'kode_sup' => $supplierId,
+                        'harga_part' => 0,
+                        'harga_pajak' => 0,
+                        'harga_total' => 0,
+                        'harga_jual' => 0,
+                        'harga_pajak_jual' => 0,
+                        'tanggal_invoice' => $earliestBillDate ?: $htransaksi->tanggal_job,
+                    ];
+                    if ($htransaksi->state !== 'cancel') {
+                        $reimbUpdate['state'] = 'reimbursed';
+                    }
+                    $htransaksi->update($reimbUpdate);
+                    $itemsSynced++;
+                    continue;
+                }
+
                 foreach ($jobMoves as $jm) {
                     if (isset($billLinesMap[$jm['id']])) {
                         foreach ($billLinesMap[$jm['id']] as $line) {
                             if (in_array($line['display_type'], ['payment_term', 'tax'])) continue;
+                            if ($this->isReimbursableBillLine($line, $reimbAccIds)) continue;
 
                             $amt = $line['price_subtotal'];
                             $cleanName = mb_substr($this->sanitizeText($line['name']), 0, 255, 'UTF-8');
@@ -918,14 +1068,18 @@ class OdooSyncService
                     }
                 }
 
-                $htransaksi->update([
+                $billUpdate = [
                     'nomor_invoice' => $invoiceNo,
                     'kode_sup' => $supplierId,
                     'harga_part' => $calculatedTotal,
                     'harga_pajak' => $calculatedTax,
                     'harga_total' => $calculatedTotal, // untaxed only; grandTotal = harga_total + harga_pajak
                     'tanggal_invoice' => $earliestBillDate ?: $htransaksi->tanggal_job
-                ]);
+                ];
+                if ($htransaksi->state === 'reimbursed') {
+                    $billUpdate['state'] = (($primaryMove['state'] ?? '') === 'posted') ? 'close' : 'done';
+                }
+                $htransaksi->update($billUpdate);
                 $itemsSynced++;
             }
 
