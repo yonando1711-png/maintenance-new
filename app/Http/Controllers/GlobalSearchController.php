@@ -28,7 +28,7 @@ class GlobalSearchController extends Controller
         // Search Repair Jobs (exclude cancelled)
         $jobs = Htransaksi::with(['customer', 'mobil'])
             ->where(function($q) {
-                $q->where('state', '!=', 'cancel')
+                $q->whereNotIn('state', ['cancel', 'duplicate_odoo'])
                   ->orWhereNull('state');
             })
             ->where(function ($q) use ($cleanQuery) {
