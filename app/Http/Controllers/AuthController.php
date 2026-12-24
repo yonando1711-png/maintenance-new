@@ -41,6 +41,13 @@ class AuthController extends Controller
 
         // If user found and authenticated
         if ($user) {
+            // Block non-admin logins while Maintenance Mode or Auto-Redirect is active
+            if ((\App\Support\CutoverControl::isMaintenanceMode() || \App\Support\CutoverControl::isRedirectEnabled()) && !$user->hasRole('admin')) {
+                return back()->withErrors([
+                    'email' => \App\Support\CutoverControl::maintenanceMessage(),
+                ])->onlyInput('email');
+            }
+
             // Check if 2FA is enabled
             if ($user->two_factor_enabled) {
                 // Store user ID in session for 2FA challenge
@@ -79,6 +86,9 @@ class AuthController extends Controller
 
     public function showRegister()
     {
+        if (\App\Support\CutoverControl::isMaintenanceMode() || \App\Support\CutoverControl::isRedirectEnabled()) {
+            return redirect()->route('login')->with('cutover_notice', \App\Support\CutoverControl::maintenanceMessage());
+        }
         if (Auth::check()) {
             return redirect()->route('maintenance.dashboard');
         }
@@ -87,6 +97,9 @@ class AuthController extends Controller
 
     public function register(Request $request)
     {
+        if (\App\Support\CutoverControl::isMaintenanceMode() || \App\Support\CutoverControl::isRedirectEnabled()) {
+            return redirect()->route('login')->with('cutover_notice', \App\Support\CutoverControl::maintenanceMessage());
+        }
         $request->validate([
             'name' => 'required|string|max:255',
             'email' => 'required|email|unique:users,email',

@@ -15,6 +15,10 @@ Artisan::command('inspire', function () {
 // without needing to restart the scheduler container.
 Schedule::call(function () {
     try {
+        if (\App\Support\CutoverControl::isSyncFrozen()) {
+            return; // Cutover Sync Freeze active — zero background syncs allowed
+        }
+
         $odooSetting = \App\Models\OdooSetting::first();
 
         if (!$odooSetting || !$odooSetting->enable_auto_sync) {

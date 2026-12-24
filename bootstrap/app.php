@@ -16,8 +16,9 @@ return Application::configure(basePath: dirname(__DIR__))
             'session.activity' => \App\Http\Middleware\UpdateSessionActivity::class,
         ]);
         
-        // Apply session activity tracking to web routes
+        // Apply cutover enforcement & session activity tracking to web routes
         $middleware->web(append: [
+            \App\Http\Middleware\EnforceCutoverControls::class,
             \App\Http\Middleware\UpdateSessionActivity::class,
         ]);
         

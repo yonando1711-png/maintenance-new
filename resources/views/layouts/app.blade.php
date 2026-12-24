@@ -166,6 +166,13 @@
                           :class="sidebarCollapsed ? 'w-0 opacity-0' : 'w-auto opacity-100'">History Aki</span>
                 </a>
 
+                <a href="{{ route('maintenance.reminder.service') }}" class="sidebar-link flex items-center gap-3 px-4 py-3 rounded-xl text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800 hover:text-indigo-600 dark:hover:text-indigo-400 transition-all group {{ request()->routeIs('maintenance.reminder.service*') ? 'active' : '' }}"
+                   title="Reminder Service Berkala">
+                   <svg class="w-5 h-5 group-hover:scale-110 transition-transform flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>
+                    <span class="font-medium whitespace-nowrap overflow-hidden transition-all duration-300" 
+                          :class="sidebarCollapsed ? 'w-0 opacity-0' : 'w-auto opacity-100'">Reminder Service</span>
+                </a>
+
                 <div class="text-xs font-semibold text-slate-400 dark:text-slate-500 uppercase tracking-wider mb-2 mt-6 px-2 whitespace-nowrap overflow-hidden transition-all duration-300"
                      :class="sidebarCollapsed ? 'text-center' : 'px-4'">
                      <span x-show="!sidebarCollapsed">Utilities</span>
@@ -209,6 +216,16 @@
                     <svg class="w-5 h-5 group-hover:scale-110 transition-transform flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 7v10c0 2.21 3.582 4 8 4s8-1.79 8-4V7M4 7c0 2.21 3.582 4 8 4s8-1.79 8-4M4 7c0-2.21 3.582-4 8-4s8 1.79 8 4m0 5c0 2.21-3.582 4-8 4s-8-1.79-8-4"></path></svg>
                     <span class="font-medium whitespace-nowrap overflow-hidden transition-all duration-300" :class="sidebarCollapsed ? 'w-0 opacity-0' : 'w-auto opacity-100'">Backups</span>
                 </a>
+
+                <a href="{{ route('admin.cutover.index') }}" class="sidebar-link flex items-center gap-3 px-4 py-3 rounded-xl text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800 hover:text-indigo-600 dark:hover:text-indigo-400 transition-all group {{ request()->routeIs('admin.cutover.*') ? 'active' : '' }}" title="Migration / Cutover">
+                    <svg class="w-5 h-5 group-hover:scale-110 transition-transform flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"></path></svg>
+                    <span class="font-medium whitespace-nowrap overflow-hidden transition-all duration-300 flex items-center gap-2" :class="sidebarCollapsed ? 'w-0 opacity-0' : 'w-auto opacity-100'">
+                        <span>Migration / Cutover</span>
+                        @if(\App\Support\CutoverControl::hasAnyActive())
+                            <span class="inline-block w-2 h-2 rounded-full bg-rose-500 animate-pulse"></span>
+                        @endif
+                    </span>
+                </a>
                 @endif
 
             </nav>
@@ -249,6 +266,23 @@
 
         <!-- Main Content -->
         <main class="flex-1 min-w-0 overflow-hidden bg-slate-50/50 dark:bg-slate-950 flex flex-col theme-transition">
+            @if(auth()->check() && auth()->user()->hasRole('admin') && \App\Support\CutoverControl::hasAnyActive())
+            <div class="bg-amber-600 text-white px-4 py-2 text-xs font-semibold flex flex-wrap items-center justify-between gap-2">
+                <div class="flex flex-wrap items-center gap-2">
+                    <span class="font-extrabold uppercase tracking-wider">Cutover Mode Aktif (Admin View):</span>
+                    @if(\App\Support\CutoverControl::isMaintenanceMode())
+                        <span class="px-2 py-0.5 rounded bg-black/25">Maintenance Mode ON</span>
+                    @endif
+                    @if(\App\Support\CutoverControl::isSyncFrozen())
+                        <span class="px-2 py-0.5 rounded bg-black/25">Sync Frozen ON</span>
+                    @endif
+                    @if(\App\Support\CutoverControl::isRedirectEnabled())
+                        <span class="px-2 py-0.5 rounded bg-black/25">Auto-Redirect ON &rarr; {{ \App\Support\CutoverControl::redirectUrl() }}</span>
+                    @endif
+                </div>
+                <a href="{{ route('admin.cutover.index') }}" class="underline font-bold hover:text-amber-100">Kelola Cutover &rarr;</a>
+            </div>
+            @endif
             <!-- Desktop Top Bar -->
             <div class="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 p-4 hidden lg:flex items-center gap-4 sticky top-0 z-20">
                 <button @click="sidebarCollapsed = !sidebarCollapsed" class="p-2 text-slate-500 hover:text-indigo-600 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors">

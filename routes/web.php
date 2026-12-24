@@ -66,6 +66,12 @@ Route::middleware('auth')->group(function () {
         Route::get('/history-tire-battery-data', [\App\Http\Controllers\TireBatteryHistoryController::class, 'data'])->name('history.tire_battery.data');
         Route::get('/history-tire-battery-export', [\App\Http\Controllers\TireBatteryHistoryController::class, 'export'])->name('history.tire_battery.export');
         Route::get('/history-tire-battery-plates', [\App\Http\Controllers\TireBatteryHistoryController::class, 'searchPlates'])->name('history.tire_battery.plates');
+
+        // Reminder Service Berkala (by Utilisasi KM/bln + Last JO Maintenance)
+        Route::get('/reminder-service', [\App\Http\Controllers\ServiceReminderController::class, 'index'])->name('reminder.service');
+        Route::match(['get', 'post'], '/reminder-service-data', [\App\Http\Controllers\ServiceReminderController::class, 'data'])->name('reminder.service.data');
+        Route::match(['get', 'post'], '/reminder-service-export', [\App\Http\Controllers\ServiceReminderController::class, 'export'])->name('reminder.service.export');
+        Route::post('/reminder-service-parse-excel', [\App\Http\Controllers\ServiceReminderController::class, 'parseNopolExcel'])->name('reminder.service.parse_excel');
     });
 
     // ──────────────────────────────────────────
@@ -122,5 +128,11 @@ Route::middleware('auth')->group(function () {
         Route::post('sessions/settings', [\App\Http\Controllers\Admin\SessionController::class, 'updateSettings'])->name('sessions.settings');
         Route::post('sessions/cleanup', [\App\Http\Controllers\Admin\SessionController::class, 'cleanup'])->name('sessions.cleanup');
         Route::delete('sessions/{session}', [\App\Http\Controllers\Admin\SessionController::class, 'terminate'])->name('sessions.terminate');
+
+        // Migration / Cutover Control Panel (3-Toggle Freeze & Redirect)
+        Route::get('cutover', [\App\Http\Controllers\Admin\CutoverController::class, 'index'])->name('cutover.index');
+        Route::post('cutover/toggle', [\App\Http\Controllers\Admin\CutoverController::class, 'toggle'])->name('cutover.toggle');
+        Route::post('cutover/settings', [\App\Http\Controllers\Admin\CutoverController::class, 'updateSettings'])->name('cutover.settings');
+        Route::get('cutover/status', [\App\Http\Controllers\Admin\CutoverController::class, 'status'])->name('cutover.status');
     });
 });
