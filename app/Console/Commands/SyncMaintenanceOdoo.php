@@ -30,6 +30,11 @@ class SyncMaintenanceOdoo extends Command
         @set_time_limit(0);
         @ini_set('memory_limit', '1024M');
 
+        if (\App\Support\CutoverControl::isSyncFrozen()) {
+            $this->warn('Cutover Sync Freeze is ACTIVE. Skipping maintenance:sync-odoo cleanly.');
+            return 0;
+        }
+
         $lockOwner = 'cli_' . getmypid();
         if (!OdooSyncService::acquireSyncLock($lockOwner, 300)) {
             $this->warn('Another Maintenance Odoo sync is currently active. Skipping cleanly.');

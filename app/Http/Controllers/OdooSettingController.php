@@ -102,6 +102,14 @@ class OdooSettingController extends Controller
             return response()->json(['success' => true, 'message' => 'Sync lock released.']);
         }
 
+        if (\App\Support\CutoverControl::isSyncFrozen()) {
+            return response()->json([
+                'success' => false,
+                'frozen' => true,
+                'message' => 'Sinkronisasi sedang dibekukan (Cutover Sync Freeze AKTIF). Nonaktifkan Sync Freeze di menu Admin -> Migration / Cutover untuk menjalankan sync.',
+            ], 423);
+        }
+
         if (!OdooSyncService::acquireSyncLock($syncToken, 180)) {
             return response()->json([
                 'success' => false,
@@ -232,6 +240,14 @@ class OdooSettingController extends Controller
 
     public function getSyncCounts(Request $request)
     {
+        if (\App\Support\CutoverControl::isSyncFrozen()) {
+            return response()->json([
+                'success' => false,
+                'frozen' => true,
+                'message' => 'Sinkronisasi sedang dibekukan (Cutover Sync Freeze AKTIF).',
+            ], 423);
+        }
+
         $syncToken = trim((string) $request->input('sync_token', ''));
         if (OdooSyncService::isSyncLockedByOther($syncToken !== '' ? $syncToken : null)) {
             return response()->json([
@@ -262,6 +278,14 @@ class OdooSettingController extends Controller
 
     public function syncRentalStartsNow()
     {
+        if (\App\Support\CutoverControl::isSyncFrozen()) {
+            return response()->json([
+                'success' => false,
+                'frozen' => true,
+                'message' => 'Sinkronisasi sedang dibekukan (Cutover Sync Freeze AKTIF).',
+            ], 423);
+        }
+
         set_time_limit(0);
         try {
             $service = new \App\Services\OdooSyncService();
@@ -277,6 +301,14 @@ class OdooSettingController extends Controller
 
     public function syncTireBatteryNow()
     {
+        if (\App\Support\CutoverControl::isSyncFrozen()) {
+            return response()->json([
+                'success' => false,
+                'frozen' => true,
+                'message' => 'Sinkronisasi sedang dibekukan (Cutover Sync Freeze AKTIF).',
+            ], 423);
+        }
+
         set_time_limit(0);
         try {
             $service = new \App\Services\OdooSyncService();

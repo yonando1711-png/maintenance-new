@@ -307,7 +307,7 @@ class OdooSyncService
             // Fetch Lots (Vehicles)
             $lotsMap = [];
             if (!empty($allLotIds)) {
-                $res = $this->odooCall('object', 'execute_kw', [$this->db, $this->uid, $this->apiKey, 'stock.lot', 'read', [$allLotIds], ['fields' => ['name', 'ref', 'color_id', 'purchase_date', 'receive_date', 'last_km', 'last_km_update_date', 'lokasi_pemakaian', 'vehicle_year', 'engine_number', 'product_id']]]);
+                $res = $this->odooCall('object', 'execute_kw', [$this->db, $this->uid, $this->apiKey, 'stock.lot', 'read', [$allLotIds], ['fields' => ['name', 'ref', 'color_id', 'purchase_date', 'receive_date', 'last_km', 'last_km_update_date', 'lokasi_pemakaian', 'vehicle_condition', 'warning_month_interval', 'user_name', 'user_contact', 'vehicle_year', 'engine_number', 'product_id']]]);
                 if ($res['success']) foreach ($res['result'] as $l) $lotsMap[$l['id']] = $l;
             }
 
@@ -398,6 +398,10 @@ class OdooSyncService
                 $engineNumber = null;
                 $warna = '';
                 $lokasiPemakaian = null;
+                $lokasiUnit = null;
+                $intervalServiceMonths = null;
+                $userName = null;
+                $userContact = null;
                 $lot = null;
 
                 if ($orderLotId && isset($lotsMap[$orderLotId])) {
@@ -409,6 +413,10 @@ class OdooSyncService
                     if (isset($lot['last_km']) && $lot['last_km'] !== false && is_numeric($lot['last_km'])) $lastKm = (int) $lot['last_km'];
                     if (!empty($lot['last_km_update_date']) && is_string($lot['last_km_update_date'])) $lastKmUpdateDate = $lot['last_km_update_date'];
                     if (!empty($lot['lokasi_pemakaian']) && is_string($lot['lokasi_pemakaian'])) $lokasiPemakaian = mb_substr(trim($lot['lokasi_pemakaian']), 0, 255, 'UTF-8');
+                    if (!empty($lot['vehicle_condition']) && is_string($lot['vehicle_condition'])) $lokasiUnit = mb_substr(trim($lot['vehicle_condition']), 0, 150, 'UTF-8');
+                    if (isset($lot['warning_month_interval']) && is_numeric($lot['warning_month_interval']) && (int) $lot['warning_month_interval'] > 0) $intervalServiceMonths = (int) $lot['warning_month_interval'];
+                    if (!empty($lot['user_name']) && is_string($lot['user_name'])) $userName = mb_substr(trim($lot['user_name']), 0, 150, 'UTF-8');
+                    if (!empty($lot['user_contact']) && is_string($lot['user_contact'])) $userContact = mb_substr(trim($lot['user_contact']), 0, 100, 'UTF-8');
                     if (!empty($lot['vehicle_year'])) $vehicleYear = $lot['vehicle_year'];
                     if (!empty($lot['engine_number'])) $engineNumber = $lot['engine_number'];
                     if (!empty($lot['color_id']) && is_array($lot['color_id'])) $warna = $lot['color_id'][1];
@@ -462,6 +470,18 @@ class OdooSyncService
                     if ($lokasiPemakaian !== null && $lokasiPemakaian !== '') {
                         $updateData['lokasi_pemakaian'] = $lokasiPemakaian;
                     }
+                    if ($lokasiUnit !== null && $lokasiUnit !== '') {
+                        $updateData['lokasi_unit'] = $lokasiUnit;
+                    }
+                    if ($intervalServiceMonths !== null) {
+                        $updateData['interval_service_months'] = $intervalServiceMonths;
+                    }
+                    if ($userName !== null && $userName !== '') {
+                        $updateData['user_name'] = $userName;
+                    }
+                    if ($userContact !== null && $userContact !== '') {
+                        $updateData['user_contact'] = $userContact;
+                    }
                     if ($vehicleYear) {
                         $updateData['tahun_pembuatan'] = $vehicleYear;
                     }
@@ -486,7 +506,11 @@ class OdooSyncService
                         'tanggal_penyerahan' => $receiveDate,
                         'last_km' => $lastKm,
                         'last_km_update_date' => $lastKmUpdateDate,
+                        'interval_service_months' => $intervalServiceMonths,
+                        'user_name' => $userName,
+                        'user_contact' => $userContact,
                         'lokasi_pemakaian' => $lokasiPemakaian,
+                        'lokasi_unit' => $lokasiUnit,
                         'nomor_kk' => '',
                         'model' => $vehicleModel,
                         'tahun_pembuatan' => $vehicleYear ?: now()->format('Y'),
@@ -1074,10 +1098,16 @@ class OdooSyncService
                 'stock.lot', 'search_read',
                 [$domain],
                 [
-                    'fields' => ['name', 'ref', 'color_id', 'purchase_date', 'receive_date', 'last_km', 'last_km_update_date', 'lokasi_pemakaian', 'vehicle_year', 'engine_number', 'product_id'],
+                    'fields' => [
+                        'name', 'ref', 'color_id', 'purchase_date', 'receive_date',
+                        'last_km', 'last_km_update_date', 'lokasi_pemakaian', 'vehicle_condition',
+                        'warning_month_interval', 'user_name', 'user_contact',
+                        'is_vendor_rent', 'product_qty',
+                        'vehicle_year', 'engine_number', 'product_id'
+                    ],
                     'limit' => $limit,
                     'offset' => $offset,
-                    'order' => 'create_date asc'
+                    'order' => 'id asc'
                 ]
             ]);
 
@@ -1095,6 +1125,28 @@ class OdooSyncService
                 ];
             }
 
+            // Batch-fetch product service intervals (km_service_berkala & warning_month_interval)
+            $productIds = [];
+            foreach ($lots as $lot) {
+                if (!empty($lot['product_id']) && is_array($lot['product_id']) && !empty($lot['product_id'][0])) {
+                    $productIds[(int) $lot['product_id'][0]] = true;
+                }
+            }
+            $productsMap = [];
+            if (!empty($productIds)) {
+                $prodRes = $this->odooCall('object', 'execute_kw', [
+                    $this->db, $this->uid, $this->apiKey,
+                    'product.product', 'read',
+                    [array_keys($productIds)],
+                    ['fields' => ['id', 'km_service_berkala', 'warning_month_interval']]
+                ]);
+                if ($prodRes['success'] && !empty($prodRes['result'])) {
+                    foreach ($prodRes['result'] as $prod) {
+                        $productsMap[(int) $prod['id']] = $prod;
+                    }
+                }
+            }
+
             $itemsSynced = 0;
 
             foreach ($lots as $lot) {
@@ -1106,6 +1158,12 @@ class OdooSyncService
                     $lastKm = (isset($lot['last_km']) && $lot['last_km'] !== false && is_numeric($lot['last_km'])) ? (int) $lot['last_km'] : null;
                     $lastKmUpdateDate = (!empty($lot['last_km_update_date']) && is_string($lot['last_km_update_date'])) ? $lot['last_km_update_date'] : null;
                     $lokasiPemakaian = (!empty($lot['lokasi_pemakaian']) && is_string($lot['lokasi_pemakaian'])) ? mb_substr(trim($lot['lokasi_pemakaian']), 0, 255, 'UTF-8') : null;
+                    $lokasiUnit = (!empty($lot['vehicle_condition']) && is_string($lot['vehicle_condition'])) ? mb_substr(trim($lot['vehicle_condition']), 0, 150, 'UTF-8') : null;
+                    $userName = (!empty($lot['user_name']) && is_string($lot['user_name'])) ? mb_substr(trim($lot['user_name']), 0, 150, 'UTF-8') : null;
+                    $userContact = (!empty($lot['user_contact']) && is_string($lot['user_contact'])) ? mb_substr(trim($lot['user_contact']), 0, 100, 'UTF-8') : null;
+                    $isVendorRent = !empty($lot['is_vendor_rent']);
+                    $productQty = isset($lot['product_qty']) && is_numeric($lot['product_qty']) ? (float) $lot['product_qty'] : 0.0;
+                    $isActiveSdp = !$isVendorRent && $productQty > 0.0;
                     $vehicleYear = $lot['vehicle_year'] ?? null;
                     $engineNumber = $lot['engine_number'] ?? null;
                     $warna = '';
@@ -1114,13 +1172,24 @@ class OdooSyncService
                         $warna = $lot['color_id'][1];
                     }
 
-                    // Extract vehicle model from product_id (many2one [id, display_name])
+                    // Extract vehicle model & service intervals from product_id (many2one [id, display_name])
                     $vehicleModel = '';
+                    $prodId = (!empty($lot['product_id']) && is_array($lot['product_id'])) ? (int) ($lot['product_id'][0] ?? 0) : 0;
                     if (!empty($lot['product_id']) && is_array($lot['product_id'])) {
                         $vehicleModel = mb_substr($lot['product_id'][1], 0, 100, 'UTF-8');
                     }
+                    $prodInfo = $prodId > 0 ? ($productsMap[$prodId] ?? null) : null;
+                    $intervalServiceKm = ($prodInfo && isset($prodInfo['km_service_berkala']) && is_numeric($prodInfo['km_service_berkala']) && (float) $prodInfo['km_service_berkala'] > 0)
+                        ? (int) round((float) $prodInfo['km_service_berkala'])
+                        : null;
+                    $intervalServiceMonths = (isset($lot['warning_month_interval']) && is_numeric($lot['warning_month_interval']) && (int) $lot['warning_month_interval'] > 0)
+                        ? (int) $lot['warning_month_interval']
+                        : (($prodInfo && isset($prodInfo['warning_month_interval']) && is_numeric($prodInfo['warning_month_interval']) && (int) $prodInfo['warning_month_interval'] > 0)
+                            ? (int) $prodInfo['warning_month_interval']
+                            : null);
 
                     if (!$chassisNo) continue;
+                    $chassisNo = trim((string) $chassisNo);
 
                     // Format nopol: "B -1382-HZK"
                     $nopol = '';
@@ -1133,7 +1202,8 @@ class OdooSyncService
                         }
                     }
 
-                    $existingMobil = Mobil::where('nomor_chassis', $chassisNo)->first();
+                    $existingMobil = Mobil::where('nomor_chassis', $chassisNo)->first()
+                        ?? Mobil::whereRaw('TRIM(nomor_chassis) = ?', [$chassisNo])->first();
                     if ($existingMobil) {
                         $updateData = [
                             'nomor_polisi' => mb_substr($plateNo, 0, 25, 'UTF-8'),
@@ -1158,9 +1228,26 @@ class OdooSyncService
                         if ($lastKmUpdateDate) {
                             $updateData['last_km_update_date'] = $lastKmUpdateDate;
                         }
+                        if ($intervalServiceKm !== null) {
+                            $updateData['interval_service_km'] = $intervalServiceKm;
+                        }
+                        if ($intervalServiceMonths !== null) {
+                            $updateData['interval_service_months'] = $intervalServiceMonths;
+                        }
+                        if ($userName !== null && $userName !== '') {
+                            $updateData['user_name'] = $userName;
+                        }
+                        if ($userContact !== null && $userContact !== '') {
+                            $updateData['user_contact'] = $userContact;
+                        }
                         if ($lokasiPemakaian !== null && $lokasiPemakaian !== '') {
                             $updateData['lokasi_pemakaian'] = $lokasiPemakaian;
                         }
+                        if ($lokasiUnit !== null && $lokasiUnit !== '') {
+                            $updateData['lokasi_unit'] = $lokasiUnit;
+                        }
+                        $updateData['is_vendor_rent'] = $isVendorRent ? 1 : 0;
+                        $updateData['is_active_sdp'] = $isActiveSdp ? 1 : 0;
                         $existingMobil->update($updateData);
                     } else {
                         Mobil::create([
@@ -1172,7 +1259,14 @@ class OdooSyncService
                             'tanggal_penyerahan' => $receiveDate,
                             'last_km' => $lastKm,
                             'last_km_update_date' => $lastKmUpdateDate,
+                            'interval_service_km' => $intervalServiceKm,
+                            'interval_service_months' => $intervalServiceMonths,
+                            'user_name' => $userName,
+                            'user_contact' => $userContact,
                             'lokasi_pemakaian' => $lokasiPemakaian,
+                            'lokasi_unit' => $lokasiUnit,
+                            'is_vendor_rent' => $isVendorRent ? 1 : 0,
+                            'is_active_sdp' => $isActiveSdp ? 1 : 0,
                             'tahun_pembuatan' => $vehicleYear ?: now()->format('Y'),
                             'nomor_mesin' => $engineNumber ?: '',
                             'nomor_kk' => '',
