@@ -12,7 +12,7 @@ class RepairJobController extends Controller
         $openStates = ['confirmed', 'under_repair', 'draft', 'on_hold_repair'];
         $closedStates = ['done', 'close'];
 
-        $totalJobs = Htransaksi::where('state', '!=', 'cancel')->count();
+        $totalJobs = Htransaksi::whereNotIn('state', ['cancel', 'duplicate_odoo'])->count();
         $openJobs = Htransaksi::whereIn('state', $openStates)->count();
         $closedJobs = Htransaksi::whereIn('state', $closedStates)->count();
 
@@ -37,7 +37,7 @@ class RepairJobController extends Controller
         $closedStates = ['done', '2binvoiced'];
 
         $query = Htransaksi::with(['mobil', 'supplier'])
-            ->where('state', '!=', 'cancel');
+            ->whereNotIn('state', ['cancel', 'duplicate_odoo']);
 
         // Status filter
         $statusFilter = $request->input('status', 'all');

@@ -358,20 +358,80 @@ class OdooSyncService
                 if ($res['success']) foreach ($res['result'] as $rm) $roMovesMap[$rm['id']] = $rm;
             }
 
-            // Fetch Vendor Bills linked to ROs (for tax amounts)
-            // Map: repair_order_id => bill data
+            // Fetch Vendor Bills linked to ROs (for tax & untaxed amounts)
+            // Map: repair_order_id => aggregated bill data (filters out duplicated manual stock bills via `ref`)
             $vendorBillsByRo = [];
             if (!empty($allVendorBillIds)) {
-                $res = $this->odooCall('object', 'execute_kw', [$this->db, $this->uid, $this->apiKey, 'account.move', 'read', [$allVendorBillIds], ['fields' => ['repair_id', 'invoice_date', 'amount_tax', 'amount_untaxed', 'amount_total', 'state']]]);
-                // Keep the bill with highest amount_total if multiple
+                $roNameById = [];
+                foreach ($ros as $roItem) {
+                    if (!empty($roItem['id']) && !empty($roItem['name'])) {
+                        $roNameById[(int) $roItem['id']] = trim((string) $roItem['name']);
+                    }
+                }
+                $res = $this->odooCall('object', 'execute_kw', [$this->db, $this->uid, $this->apiKey, 'account.move', 'read', [$allVendorBillIds], ['fields' => ['id', 'name', 'ref', 'move_type', 'repair_id', 'invoice_date', 'amount_tax', 'amount_untaxed', 'amount_total', 'state']]]);
                 if ($res['success']) {
+                    $rawBillsByRo = [];
                     foreach ($res['result'] as $bill) {
-                        $roId = is_array($bill['repair_id']) ? $bill['repair_id'][0] : $bill['repair_id'];
-                        if ($roId) {
-                            if (!isset($vendorBillsByRo[$roId]) || $bill['amount_total'] > $vendorBillsByRo[$roId]['amount_total']) {
-                                $vendorBillsByRo[$roId] = $bill;
+                        $roId = is_array($bill['repair_id'] ?? null) ? (int) ($bill['repair_id'][0] ?? 0) : (int) ($bill['repair_id'] ?? 0);
+                        if ($roId > 0) {
+                            $rawBillsByRo[$roId][] = $bill;
+                        }
+                    }
+                    foreach ($rawBillsByRo as $roId => $roBills) {
+                        $posted = [];
+                        $draft = [];
+                        $cancel = [];
+                        foreach ($roBills as $b) {
+                            $mType = (string) ($b['move_type'] ?? 'in_invoice');
+                            if ($mType !== '' && !in_array($mType, ['in_invoice', 'in_refund'], true)) {
+                                continue;
+                            }
+                            $st = (string) ($b['state'] ?? '');
+                            $hasAmt = abs((float) ($b['amount_untaxed'] ?? 0)) > 0.0 || abs((float) ($b['amount_total'] ?? 0)) > 0.0;
+                            if ($st === 'posted') {
+                                $posted[] = $b;
+                            } elseif ($st === 'draft' && $hasAmt) {
+                                $draft[] = $b;
+                            } elseif ($st === 'cancel' && $hasAmt) {
+                                $cancel[] = $b;
                             }
                         }
+                        $selected = !empty($posted) ? $posted : (!empty($draft) ? $draft : $cancel);
+                        if (empty($selected)) {
+                            continue;
+                        }
+                        $roName = $roNameById[$roId] ?? (is_array($selected[0]['repair_id'] ?? null) ? trim((string) ($selected[0]['repair_id'][1] ?? '')) : '');
+                        if (count($selected) > 1 && $roName !== '') {
+                            $refMatched = array_values(array_filter(
+                                $selected,
+                                static fn (array $b): bool => stripos((string) ($b['ref'] ?? ''), $roName) !== false
+                            ));
+                            if (!empty($refMatched)) {
+                                $selected = $refMatched;
+                            }
+                        }
+                        $sumUntaxed = 0.0;
+                        $sumTax = 0.0;
+                        $sumTotal = 0.0;
+                        $firstDate = null;
+                        foreach ($selected as $b) {
+                            $sign = ((string) ($b['move_type'] ?? 'in_invoice')) === 'in_refund' ? -1.0 : 1.0;
+                            $sumUntaxed += $sign * (float) ($b['amount_untaxed'] ?? 0);
+                            $sumTax += $sign * (float) ($b['amount_tax'] ?? 0);
+                            $sumTotal += $sign * (float) ($b['amount_total'] ?? 0);
+                            $dt = !empty($b['invoice_date']) && is_string($b['invoice_date']) ? $b['invoice_date'] : null;
+                            if ($dt !== null && ($firstDate === null || $dt < $firstDate)) {
+                                $firstDate = $dt;
+                            }
+                        }
+                        $vendorBillsByRo[$roId] = [
+                            'repair_id' => $selected[0]['repair_id'] ?? $roId,
+                            'invoice_date' => $firstDate,
+                            'amount_tax' => $sumTax,
+                            'amount_untaxed' => $sumUntaxed,
+                            'amount_total' => $sumTotal,
+                            'state' => $selected[0]['state'] ?? 'posted',
+                        ];
                     }
                 }
             }
@@ -717,16 +777,70 @@ class OdooSyncService
             }
 
             // Step B: Overwrite with Bills (More accurate financials)
+            // Guard against duplicated manual stock bills (e.g. Accounting clicked Duplicate on a JO bill,
+            // copying repair_id onto a non-JO bill whose `ref` is blank or "STOCK ... (MANUAL)").
+            $roHasRefMatchedBill = [];
+            $nonRefRoIdsToCheck = [];
+            foreach ($moves as $m) {
+                $mRoId = is_array($m['repair_id'] ?? null) ? (int) ($m['repair_id'][0] ?? 0) : 0;
+                $mJobNo = is_array($m['repair_id'] ?? null) ? trim((string) ($m['repair_id'][1] ?? '')) : '';
+                if ($mRoId <= 0 || $mJobNo === '') {
+                    continue;
+                }
+                if (stripos((string) ($m['ref'] ?? ''), $mJobNo) !== false) {
+                    $roHasRefMatchedBill[$mRoId] = true;
+                } else {
+                    $nonRefRoIdsToCheck[$mRoId] = $mJobNo;
+                }
+            }
+            $pendingCheckRoIds = array_values(array_diff(array_keys($nonRefRoIdsToCheck), array_keys($roHasRefMatchedBill)));
+            if (!empty($pendingCheckRoIds)) {
+                $sibRes = $this->odooCall('object', 'execute_kw', [
+                    $this->db, $this->uid, $this->apiKey,
+                    'account.move', 'search_read',
+                    [[['repair_id', 'in', $pendingCheckRoIds], ['state', '!=', 'cancel'], ['move_type', '=', 'in_invoice']]],
+                    ['fields' => ['id', 'ref', 'repair_id']],
+                ]);
+                if (($sibRes['success'] ?? false) && is_array($sibRes['result'] ?? null)) {
+                    foreach ($sibRes['result'] as $sb) {
+                        $sRoId = is_array($sb['repair_id'] ?? null) ? (int) ($sb['repair_id'][0] ?? 0) : 0;
+                        $sJobNo = $nonRefRoIdsToCheck[$sRoId] ?? (is_array($sb['repair_id'] ?? null) ? trim((string) ($sb['repair_id'][1] ?? '')) : '');
+                        if ($sRoId > 0 && $sJobNo !== '' && stripos((string) ($sb['ref'] ?? ''), $sJobNo) !== false) {
+                            $roHasRefMatchedBill[$sRoId] = true;
+                        }
+                    }
+                }
+            }
+
+            // Group valid moves by jobNo so legitimate multi-bill JOs sum cleanly without overwriting
+            $movesByJob = [];
             foreach ($moves as $move) {
-                $rId = is_array($move['repair_id']) ? $move['repair_id'][0] : null;
-                $jobNo = is_array($move['repair_id']) ? $move['repair_id'][1] : null;
+                $rId = is_array($move['repair_id'] ?? null) ? (int) ($move['repair_id'][0] ?? 0) : 0;
+                $jobNo = is_array($move['repair_id'] ?? null) ? trim((string) ($move['repair_id'][1] ?? '')) : '';
+                if ($jobNo === '') {
+                    continue;
+                }
+                if ($rId > 0 && !empty($roHasRefMatchedBill[$rId]) && stripos((string) ($move['ref'] ?? ''), $jobNo) === false) {
+                    continue;
+                }
+                $movesByJob[$jobNo][] = $move;
+            }
 
-                if (!$jobNo) continue;
-
+            foreach ($movesByJob as $jobNo => $jobMoves) {
                 $htransaksi = Htransaksi::where('nomor_job', $jobNo)->first();
                 if (!$htransaksi) continue;
 
-                $rawInvoiceNo = trim((string) ($move['name'] ?? ''));
+                // Pick primary bill (prefer posted with real bill number)
+                $primaryMove = $jobMoves[0];
+                foreach ($jobMoves as $jm) {
+                    $jmName = trim((string) ($jm['name'] ?? ''));
+                    if (($jm['state'] ?? '') === 'posted' && $jmName !== '' && $jmName !== '/') {
+                        $primaryMove = $jm;
+                        break;
+                    }
+                }
+
+                $rawInvoiceNo = trim((string) ($primaryMove['name'] ?? ''));
                 $hasRealBillNumber = $rawInvoiceNo !== '' && $rawInvoiceNo !== '/';
                 $existingInvoiceNo = trim((string) ($htransaksi->nomor_invoice ?? ''));
                 if ($hasRealBillNumber) {
@@ -737,16 +851,26 @@ class OdooSyncService
                     $invoiceNo = (string) $jobNo;
                 }
 
-                $calculatedTotal = $move['amount_untaxed'] ?? 0;
-                $calculatedTax = $move['amount_tax'] ?? 0;
+                $calculatedTotal = 0.0;
+                $calculatedTax = 0.0;
+                $earliestBillDate = null;
+                foreach ($jobMoves as $jm) {
+                    $sign = ((string) ($jm['move_type'] ?? 'in_invoice')) === 'in_refund' ? -1.0 : 1.0;
+                    $calculatedTotal += $sign * (float) ($jm['amount_untaxed'] ?? 0);
+                    $calculatedTax += $sign * (float) ($jm['amount_tax'] ?? 0);
+                    $bDt = !empty($jm['invoice_date']) && is_string($jm['invoice_date']) ? $jm['invoice_date'] : null;
+                    if ($bDt !== null && ($earliestBillDate === null || $bDt < $earliestBillDate)) {
+                        $earliestBillDate = $bDt;
+                    }
+                }
 
                 // Sync Vendor/Supplier
                 $supplierId = '0';
-                if (!empty($move['partner_id']) && is_array($move['partner_id'])) {
-                    $supplierId = 'O-' . $move['partner_id'][0];
+                if (!empty($primaryMove['partner_id']) && is_array($primaryMove['partner_id'])) {
+                    $supplierId = 'O-' . $primaryMove['partner_id'][0];
                     \App\Models\Supplier::updateOrCreate(
                         ['kode_supplier' => $supplierId],
-                        ['nama_supplier' => mb_substr($move['partner_id'][1], 0, 100, 'UTF-8')]
+                        ['nama_supplier' => mb_substr($primaryMove['partner_id'][1], 0, 100, 'UTF-8')]
                     );
                 }
 
@@ -759,36 +883,38 @@ class OdooSyncService
                 if (!empty($deleteKeys)) {
                     Dtransaksi::whereIn('nomor_invoice', $deleteKeys)->delete();
                 }
-                
-                if (isset($billLinesMap[$move['id']])) {
-                    foreach ($billLinesMap[$move['id']] as $line) {
-                        if (in_array($line['display_type'], ['payment_term', 'tax'])) continue;
 
-                        $amt = $line['price_subtotal'];
-                        $cleanName = mb_substr($this->sanitizeText($line['name']), 0, 255, 'UTF-8');
-                        if ($htransaksi->is_internal && !empty($line['product_id']) && is_array($line['product_id'])) {
-                            $productName = $line['product_id'][1] ?? '';
-                            if (preg_match('/^(\[[^\]]+\])/', $productName, $matches)) {
-                                $partCode = $matches[1];
-                                if (strpos($cleanName, $partCode) !== 0) {
-                                    $cleanName = mb_substr($partCode . ' ' . $cleanName, 0, 255, 'UTF-8');
+                foreach ($jobMoves as $jm) {
+                    if (isset($billLinesMap[$jm['id']])) {
+                        foreach ($billLinesMap[$jm['id']] as $line) {
+                            if (in_array($line['display_type'], ['payment_term', 'tax'])) continue;
+
+                            $amt = $line['price_subtotal'];
+                            $cleanName = mb_substr($this->sanitizeText($line['name']), 0, 255, 'UTF-8');
+                            if ($htransaksi->is_internal && !empty($line['product_id']) && is_array($line['product_id'])) {
+                                $productName = $line['product_id'][1] ?? '';
+                                if (preg_match('/^(\[[^\]]+\])/', $productName, $matches)) {
+                                    $partCode = $matches[1];
+                                    if (strpos($cleanName, $partCode) !== 0) {
+                                        $cleanName = mb_substr($partCode . ' ' . $cleanName, 0, 255, 'UTF-8');
+                                    }
                                 }
                             }
-                        }
 
-                        Dtransaksi::create([
-                            'nomor_invoice' => $invoiceNo,
-                            'deskripsi' => $cleanName,
-                            'tanggal_part_keluar' => null,
-                            'jumlah' => $line['quantity'],
-                            'harga' => $line['price_unit'] ?: ($line['quantity'] ? abs($amt/$line['quantity']) : 0),
-                            'value' => $amt,
-                            'discount' => 0,
-                            'mnt_grp' => '',
-                            'product' => is_array($line['product_id'] ?? null) ? ($line['product_id'][1] ?? '') : '',
-                            'lbr_grp' => '',
-                            'note' => $line['display_type'] ?? ''
-                        ]);
+                            Dtransaksi::create([
+                                'nomor_invoice' => $invoiceNo,
+                                'deskripsi' => $cleanName,
+                                'tanggal_part_keluar' => null,
+                                'jumlah' => $line['quantity'],
+                                'harga' => $line['price_unit'] ?: ($line['quantity'] ? abs($amt/$line['quantity']) : 0),
+                                'value' => $amt,
+                                'discount' => 0,
+                                'mnt_grp' => '',
+                                'product' => is_array($line['product_id'] ?? null) ? ($line['product_id'][1] ?? '') : '',
+                                'lbr_grp' => '',
+                                'note' => $line['display_type'] ?? ''
+                            ]);
+                        }
                     }
                 }
 
@@ -798,7 +924,7 @@ class OdooSyncService
                     'harga_part' => $calculatedTotal,
                     'harga_pajak' => $calculatedTax,
                     'harga_total' => $calculatedTotal, // untaxed only; grandTotal = harga_total + harga_pajak
-                    'tanggal_invoice' => $move['invoice_date'] ?: $htransaksi->tanggal_job
+                    'tanggal_invoice' => $earliestBillDate ?: $htransaksi->tanggal_job
                 ]);
                 $itemsSynced++;
             }
@@ -874,9 +1000,14 @@ class OdooSyncService
     {
         $odoo2025 = DB::table('htransaksi')
             ->whereIn('state', ['done', '2binvoiced', 'close'])
-            ->where('nomor_job', 'like', 'JO-%/2025/%')
-            ->where('harga_total', '>', 0)
-            ->get(['id', 'nomor_job', 'nomor_chassis', 'tanggal_job', 'posisi_km', 'harga_total']);
+            ->where(function ($q) {
+                $q->where('nomor_job', 'like', 'JO-%/2025/%')
+                  ->orWhere(function ($q2) {
+                      $q2->where('nomor_job', 'like', 'JO-%')
+                         ->where('tanggal_job', '<=', '2025-12-31');
+                  });
+            })
+            ->get(['id', 'nomor_job', 'nomor_chassis', 'tanggal_job', 'tanggal_invoice', 'posisi_km', 'harga_total']);
 
         if ($odoo2025->isEmpty()) {
             return 0;
@@ -889,7 +1020,6 @@ class OdooSyncService
                 $q->whereNull('state')->orWhereIn('state', ['', 'duplicate_odoo']);
             })
             ->where('tanggal_job', '>=', '2025-10-01')
-            ->where('harga_total', '>', 0)
             ->orderBy('id')
             ->get(['id', 'nomor_job', 'nomor_chassis', 'tanggal_job', 'posisi_km', 'harga_total', 'state']);
 
@@ -913,7 +1043,8 @@ class OdooSyncService
                 continue;
             }
             $odAmt = (float) $od->harga_total;
-            $odTs = strtotime(substr((string) $od->tanggal_job, 0, 10));
+            $odJoTs = strtotime(substr((string) $od->tanggal_job, 0, 10));
+            $odInvTs = !empty($od->tanggal_invoice) ? strtotime(substr((string) $od->tanggal_invoice, 0, 10)) : false;
             $odKm = (int) $od->posisi_km;
 
             foreach ($rcByChassis[$ch] as $rc) {
@@ -921,14 +1052,26 @@ class OdooSyncService
                     continue;
                 }
                 $rcAmt = (float) $rc->harga_total;
-                if (abs($odAmt - $rcAmt) > 50) {
-                    continue;
-                }
                 $rcTs = strtotime(substr((string) $rc->tanggal_job, 0, 10));
-                $dayDiff = ($odTs && $rcTs) ? abs($odTs - $rcTs) / 86400 : 999;
+                $dJo = ($odJoTs && $rcTs) ? abs($odJoTs - $rcTs) / 86400 : 999;
+                $dInv = ($odInvTs && $rcTs) ? abs($odInvTs - $rcTs) / 86400 : 999;
+                $dayDiff = min($dJo, $dInv);
                 $rcKm = (int) $rc->posisi_km;
 
-                if ($dayDiff <= 21 || ($odKm > 0 && $odKm === $rcKm && $dayDiff <= 45)) {
+                if ($odAmt > 0) {
+                    if (abs($odAmt - $rcAmt) > 50) {
+                        continue;
+                    }
+                    $isMatch = ($dayDiff <= 21 || ($odKm > 0 && $odKm === $rcKm && $dayDiff <= 45));
+                } else {
+                    // Free-service Rp 0 / Rp 1 / Rp 2 transition twins (strict ±3 days on same vehicle)
+                    if ($rcAmt > 2) {
+                        continue;
+                    }
+                    $isMatch = ($dayDiff <= 3 || ($odKm > 0 && $odKm === $rcKm && $dayDiff <= 7));
+                }
+
+                if ($isMatch) {
                     $usedRcIds[$rc->id] = true;
                     if (($rc->state ?? null) !== 'duplicate_odoo') {
                         $toFlagIds[] = (int) $rc->id;
